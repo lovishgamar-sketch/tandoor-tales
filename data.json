@@ -1,0 +1,626 @@
+{
+  "dishes": [
+    {
+      "available": true,
+      "category": "Starters",
+      "description": "Tandoor-grilled paneer with mint chutney",
+      "emoji": "\ud83e\uddc0",
+      "id": 1,
+      "name": "Paneer Tikka",
+      "price": 275,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Starters",
+      "description": "Spinach and green pea patties",
+      "emoji": "\ud83e\udd6c",
+      "id": 2,
+      "name": "Hara Bhara Kabab",
+      "price": 220,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Starters",
+      "description": "Smoky chicken marinated in yogurt and spices",
+      "emoji": "\ud83c\udf57",
+      "id": 3,
+      "name": "Chicken Tikka",
+      "price": 320,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Starters",
+      "description": "Crisp fried fish with ajwain and chaat masala",
+      "emoji": "\ud83d\udc1f",
+      "id": 4,
+      "name": "Amritsari Fish",
+      "price": 360,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Black lentils slow-cooked overnight with butter",
+      "emoji": "\ud83e\uded8",
+      "id": 5,
+      "name": "Dal Makhani",
+      "price": 240,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Paneer in a rich cashew and tomato gravy",
+      "emoji": "\ud83c\udf5b",
+      "id": 6,
+      "name": "Shahi Paneer",
+      "price": 280,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Paneer with capsicum and freshly ground spices",
+      "emoji": "\ud83e\uded1",
+      "id": 7,
+      "name": "Kadai Paneer",
+      "price": 290,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Chickpeas in a tangy onion-tomato masala",
+      "emoji": "\ud83e\udd58",
+      "id": 8,
+      "name": "Chole Masala",
+      "price": 200,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Tender chicken in creamy tomato butter gravy",
+      "emoji": "\ud83c\udf72",
+      "id": 9,
+      "name": "Butter Chicken",
+      "price": 360,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Main course",
+      "description": "Kashmiri-style mutton, slow-braised",
+      "emoji": "\ud83c\udf56",
+      "id": 10,
+      "name": "Mutton Rogan Josh",
+      "price": 450,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Soft tandoor-baked bread brushed with butter",
+      "emoji": "\ud83e\uded3",
+      "id": 11,
+      "name": "Butter Naan",
+      "price": 50,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Naan topped with garlic and coriander",
+      "emoji": "\ud83e\uddc4",
+      "id": 12,
+      "name": "Garlic Naan",
+      "price": 70,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Whole wheat roti from the clay oven",
+      "emoji": "\ud83e\uded3",
+      "id": 13,
+      "name": "Tandoori Roti",
+      "price": 25,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Basmati rice tempered with cumin",
+      "emoji": "\ud83c\udf5a",
+      "id": 14,
+      "name": "Jeera Rice",
+      "price": 140,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Dum-cooked rice with vegetables, served with raita",
+      "emoji": "\ud83c\udf5a",
+      "id": 15,
+      "name": "Veg Biryani",
+      "price": 260,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Breads and rice",
+      "description": "Dum-cooked rice with chicken, served with raita",
+      "emoji": "\ud83c\udf57",
+      "id": 16,
+      "name": "Chicken Biryani",
+      "price": 340,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Desserts",
+      "description": "Two warm milk dumplings in cardamom syrup",
+      "emoji": "\ud83c\udf6e",
+      "id": 17,
+      "name": "Gulab Jamun",
+      "price": 90,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Desserts",
+      "description": "Soft cheese discs in saffron milk",
+      "emoji": "\ud83e\udd5b",
+      "id": 18,
+      "name": "Rasmalai",
+      "price": 120,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Desserts",
+      "description": "Pistachio kulfi with falooda and rose syrup",
+      "emoji": "\ud83c\udf68",
+      "id": 19,
+      "name": "Kulfi Falooda",
+      "price": 140,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Drinks",
+      "description": "Thick chilled yogurt drink",
+      "emoji": "\ud83e\udd64",
+      "id": 20,
+      "name": "Sweet Lassi",
+      "price": 80,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Drinks",
+      "description": "Ginger and cardamom tea",
+      "emoji": "\u2615",
+      "id": 21,
+      "name": "Masala Chai",
+      "price": 40,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Drinks",
+      "description": "Sweet, salted or mixed",
+      "emoji": "\ud83c\udf4b",
+      "id": 22,
+      "name": "Fresh Lime Soda",
+      "price": 70,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Drinks",
+      "description": "Chilled coffee with ice cream",
+      "emoji": "\ud83e\uddcb",
+      "id": 23,
+      "name": "Cold Coffee",
+      "price": 110,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Punjab",
+      "description": "Mustard greens slow-cooked with butter, served with corn roti",
+      "emoji": "\ud83e\udd6c",
+      "id": 24,
+      "name": "Sarson Da Saag with Makki Roti",
+      "price": 249,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Punjab",
+      "description": "Crisp tandoor kulcha stuffed with spiced potato, served with chole",
+      "emoji": "\ud83e\uded3",
+      "id": 25,
+      "name": "Amritsari Kulcha",
+      "price": 149,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Punjab",
+      "description": "Spiced chickpeas with fluffy fried bhature",
+      "emoji": "\ud83c\udf5b",
+      "id": 26,
+      "name": "Chole Bhature",
+      "price": 179,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Punjab",
+      "description": "Tangy yogurt kadhi with soft onion pakoras",
+      "emoji": "\ud83c\udf72",
+      "id": 27,
+      "name": "Punjabi Kadhi Pakora",
+      "price": 199,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Punjab",
+      "description": "Char-grilled chicken marinated overnight in Punjabi spices",
+      "emoji": "\ud83c\udf57",
+      "id": 28,
+      "name": "Tandoori Chicken",
+      "price": 329,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Himachal Pradesh",
+      "description": "Steamed Himachali bread stuffed with walnut and spices",
+      "emoji": "\ud83e\udd5f",
+      "id": 29,
+      "name": "Siddu",
+      "price": 119,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Himachal Pradesh",
+      "description": "Traditional festive thali \u2014 madra, kadhi, dal and rice",
+      "emoji": "\ud83c\udf71",
+      "id": 30,
+      "name": "Himachali Dham Thali",
+      "price": 299,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Himachal Pradesh",
+      "description": "Chickpeas in rich yogurt gravy, Himachali style",
+      "emoji": "\ud83e\udd58",
+      "id": 31,
+      "name": "Chana Madra",
+      "price": 229,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Himachal Pradesh",
+      "description": "Crisp Himachali kachori filled with black gram dal",
+      "emoji": "\ud83e\udd5f",
+      "id": 32,
+      "name": "Babru",
+      "price": 99,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Himachal Pradesh",
+      "description": "River trout cooked in light Himachali spices",
+      "emoji": "\ud83d\udc1f",
+      "id": 33,
+      "name": "Himachali Trout Curry",
+      "price": 399,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Jammu",
+      "description": "Jammu's famous Kalari cheese grilled on a kulcha",
+      "emoji": "\ud83e\uddc0",
+      "id": 34,
+      "name": "Kalari Kulcha",
+      "price": 149,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Jammu",
+      "description": "Tangy Dogri mutton curry with mustard and amchur",
+      "emoji": "\ud83c\udf56",
+      "id": 35,
+      "name": "Khatta Meat",
+      "price": 379,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Jammu",
+      "description": "Jammu rajma in tomato gravy served with steamed rice",
+      "emoji": "\ud83c\udf5a",
+      "id": 36,
+      "name": "Jammu Rajma Chawal",
+      "price": 209,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Jammu",
+      "description": "Sweet-and-sour pumpkin curry, Dogri style",
+      "emoji": "\ud83c\udf83",
+      "id": 37,
+      "name": "Ambal Kaddu",
+      "price": 169,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Jammu",
+      "description": "Potatoes tossed in fermented mustard (rai) paste",
+      "emoji": "\ud83e\udd54",
+      "id": 38,
+      "name": "Auria Aloo",
+      "price": 159,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Haryana",
+      "description": "Pearl millet khichdi with ghee, served with chaas",
+      "emoji": "\ud83c\udf5a",
+      "id": 39,
+      "name": "Bajra Khichdi",
+      "price": 169,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Haryana",
+      "description": "Fresh green chickpea curry, Haryanvi winter special",
+      "emoji": "\ud83e\udedb",
+      "id": 40,
+      "name": "Hara Cholia",
+      "price": 179,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Haryana",
+      "description": "Spiced gram-flour roti with white butter and chutney",
+      "emoji": "\ud83e\uded3",
+      "id": 41,
+      "name": "Besan Masala Roti",
+      "price": 129,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Haryana",
+      "description": "Wild cucumber curry with Haryanvi spices",
+      "emoji": "\ud83e\udd58",
+      "id": 42,
+      "name": "Kachri ki Sabzi",
+      "price": 179,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Haryana",
+      "description": "Seasoned curd with bathua leaves and roasted cumin",
+      "emoji": "\ud83e\udd5b",
+      "id": 43,
+      "name": "Bathua Raita",
+      "price": 99,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Baked baati with panchmel dal and sweet churma",
+      "emoji": "\ud83c\udf5b",
+      "id": 44,
+      "name": "Dal Baati Churma",
+      "price": 249,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Besan dumplings in spicy yogurt gravy",
+      "emoji": "\ud83e\udd58",
+      "id": 45,
+      "name": "Gatte ki Sabzi",
+      "price": 219,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Desert beans and berries curry with Rajasthani spices",
+      "emoji": "\ud83e\uded8",
+      "id": 46,
+      "name": "Ker Sangri",
+      "price": 239,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Fiery Mathania chilli mutton curry",
+      "emoji": "\ud83c\udf56",
+      "id": 47,
+      "name": "Laal Maas",
+      "price": 399,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Crisp kachori stuffed with spiced onion, Jodhpur style",
+      "emoji": "\ud83e\udd5f",
+      "id": 48,
+      "name": "Pyaaz Kachori",
+      "price": 79,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Rajasthan",
+      "description": "Honeycomb disc sweet soaked in syrup, topped with rabri",
+      "emoji": "\ud83c\udf6e",
+      "id": 49,
+      "name": "Ghevar",
+      "price": 149,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Crisp potato tikki with chutneys, curd and sev",
+      "emoji": "\ud83e\udd58",
+      "id": 50,
+      "name": "Aloo Tikki Chaat",
+      "price": 119,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Ghee parathas from Paranthe Wali Gali with sabzi and pickle",
+      "emoji": "\ud83e\uded3",
+      "id": 51,
+      "name": "Delhi Paratha Platter",
+      "price": 149,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Urad dal bedmi puri with spicy aloo sabzi",
+      "emoji": "\ud83c\udf5b",
+      "id": 52,
+      "name": "Bedmi Puri Sabzi",
+      "price": 149,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Fluffy moong dal ladoo with radish and green chutney",
+      "emoji": "\ud83e\uddc6",
+      "id": 53,
+      "name": "Ram Ladoo",
+      "price": 99,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Airy milk-foam sweet, Old Delhi winter delicacy",
+      "emoji": "\ud83c\udf67",
+      "id": 54,
+      "name": "Daulat ki Chaat",
+      "price": 129,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Delhi",
+      "description": "Rich Mughlai chicken korma with brown onions",
+      "emoji": "\ud83c\udf72",
+      "id": 55,
+      "name": "Old Delhi Chicken Korma",
+      "price": 349,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "Melt-in-mouth Lucknowi kebab with aromatic spices",
+      "emoji": "\ud83c\udf56",
+      "id": 56,
+      "name": "Tunday Galouti Kebab",
+      "price": 299,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "Awadhi dum biryani with saffron and whole spices",
+      "emoji": "\ud83c\udf5a",
+      "id": 57,
+      "name": "Lucknowi Biryani",
+      "price": 329,
+      "veg": false
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "Baby potatoes in Banarasi tomato-cashew gravy",
+      "emoji": "\ud83e\udd54",
+      "id": 58,
+      "name": "Banarasi Dum Aloo",
+      "price": 199,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "UP-style veg tehri with seasonal vegetables and ghee",
+      "emoji": "\ud83c\udf5a",
+      "id": 59,
+      "name": "Tehri Pulao",
+      "price": 179,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "Crisp kachori with tangy aloo sabzi, Banaras breakfast",
+      "emoji": "\ud83e\udd5f",
+      "id": 60,
+      "name": "Banarasi Kachori Sabzi",
+      "price": 129,
+      "veg": true
+    },
+    {
+      "available": true,
+      "category": "Uttar Pradesh",
+      "description": "Translucent ash-gourd sweet, Agra's famous petha",
+      "emoji": "\ud83c\udf6c",
+      "id": 61,
+      "name": "Agra Petha",
+      "price": 109,
+      "veg": true
+    }
+  ],
+  "loyalty": {},
+  "nextDishId": 62,
+  "nextOrderNo": 1001,
+  "orders": [],
+  "settings": {
+    "earnPerHundred": 10,
+    "gstPercent": 5,
+    "redeemBlockPoints": 10,
+    "redeemBlockValue": 5,
+    "tableCount": 20
+  },
+  "tableLinks": []
+}

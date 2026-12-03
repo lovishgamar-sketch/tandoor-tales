@@ -1,0 +1,8 @@
+# Local-only files — never push these (they can contain real table tokens)
+# The repo ships a sanitized data.json with tableLinks: [] instead.
+data.json
+*.log
+cloudflared
+node_modules/
+public-url.txt
+*.muse-github-snapshot-sync.json

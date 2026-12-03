@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tandoor Tales — Order from your table</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fafafa; color: #111; }
+  a { color: #111; }
+  .topbar { background: #fff; border-bottom: 1px solid #e5e5e5; position: sticky; top: 0; z-index: 20; }
+  .topbar-inner { max-width: 780px; margin: 0 auto; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .topbar-inner.wide { max-width: 1040px; }
+  .brand { font-weight: 800; font-size: 20px; letter-spacing: -0.3px; }
+  .brand small { display: block; font-size: 12px; font-weight: 500; color: #666; letter-spacing: 0; }
+  .wrap { max-width: 780px; margin: 0 auto; padding: 16px; }
+  .wrap.wide { max-width: 1040px; }
+  .badge-lock { background: #111; color: #fff; padding: 7px 14px; border-radius: 999px; font-weight: 700; font-size: 14px; white-space: nowrap; }
+  .card { background: #fff; border: 1px solid #e5e5e5; border-radius: 12px; padding: 14px; margin: 10px 0; }
+  .btn { background: #111; color: #fff; border: 0; border-radius: 8px; padding: 10px 16px; font-weight: 700; cursor: pointer; font-size: 15px; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.ghost { background: #fff; color: #111; border: 1px solid #ddd; }
+  .btn.small { padding: 6px 10px; font-size: 13px; }
+  .btn.danger { background: #fff; color: #b91c1c; border: 1px solid #fecaca; }
+  input, select, textarea { padding: 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 15px; width: 100%; background: #fff; color: #111; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #111; outline-offset: 0; border-color: #111; }
+  label { font-size: 13px; font-weight: 700; color: #444; display: block; margin: 10px 0 4px; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .row.wrap { flex-wrap: wrap; }
+  .muted { color: #666; font-size: 13px; }
+  .dish { display: flex; gap: 12px; align-items: flex-start; }
+  .dish .tile { font-size: 32px; width: 54px; height: 54px; min-width: 54px; background: #f4f4f4; border-radius: 10px; display: flex; align-items: center; justify-content: center; }
+  .dish h3 { margin: 0 0 2px; font-size: 16px; }
+  .dish p { margin: 0; color: #555; font-size: 13px; }
+  .dish .price { font-weight: 800; margin-top: 4px; }
+  .vegdot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; vertical-align: middle; margin-right: 5px; }
+  .veg { background: #16a34a; } .nonveg { background: #dc2626; }
+  .cathead { font-size: 18px; font-weight: 800; margin: 22px 0 4px; }
+  .qty { display: flex; align-items: center; gap: 8px; }
+  .qty button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #ddd; background: #fff; font-size: 16px; font-weight: 700; cursor: pointer; }
+  .cartbar { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e5e5e5; padding: 12px 16px; box-shadow: 0 -4px 16px rgba(0,0,0,.06); }
+  .cartbar-inner { max-width: 780px; margin: 0 auto; }
+  .tabs { display: flex; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
+  .tab { padding: 8px 14px; border: 1px solid #ddd; border-radius: 999px; background: #fff; cursor: pointer; font-weight: 700; font-size: 14px; }
+  .tab.active { background: #111; color: #fff; border-color: #111; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eee; vertical-align: middle; }
+  th { color: #666; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+  .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .pill.new { background: #fef3c7; color: #92400e; }
+  .pill.served { background: #dcfce7; color: #166534; }
+  .pill.cancelled { background: #fee2e2; color: #991b1b; }
+  .qrgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+  .qrgrid .card { margin: 0; text-align: center; }
+  .qrgrid svg { width: 180px; height: 180px; max-width: 100%; }
+  .linktext { font-size: 12px; word-break: break-all; background: #f6f6f6; border: 1px solid #eee; border-radius: 8px; padding: 8px; margin: 8px 0; text-align: left; }
+  .notice { text-align: center; padding: 56px 16px; }
+  .notice .big { font-size: 56px; }
+  .ticket { text-align: center; }
+  .ticket .ordno { font-size: 34px; font-weight: 800; }
+  .err { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
+  .ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
+  .hidden { display: none !important; }
+  @media (max-width: 560px) { .topbar-inner { padding: 10px 12px; } .wrap { padding: 12px; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner" id="topbarInner">
+    <div class="brand">Tandoor Tales<small>Order from your table</small></div>
+    <div class="row" id="topRight"></div>
+  </div>
+</header>
+<main class="wrap" id="mainWrap">
+
+  <section id="view-notice" class="hidden">
+    <div class="notice">
+      <div class="big">📷</div>
+      <h2>Scan the QR on your table</h2>
+      <p class="muted">Every table has its own QR code. Scan it with your phone camera and this menu will open for your table — no app download needed.</p>
+      <p><a href="#owner">Open the owner app →</a></p>
+    </div>
+  </section>
+
+  <section id="view-invalid" class="hidden">
+    <div class="notice">
+      <div class="big">🔗</div>
+      <h2>This table link is not valid</h2>
+      <p class="muted">This link may have been replaced. Please scan the QR code on your table again.</p>
+      <p><a href="#owner">Open the owner app →</a></p>
+    </div>
+  </section>
+
+  <section id="view-customer" class="hidden"></section>
+  <section id="view-owner" class="hidden"></section>
+
+</main>
+<script>
+'use strict';
+
+/* ---------- Offline QR encoder: byte mode, EC level L, versions 1-10 ---------- */
+const QRCode = (function () {
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (function () {
+    let x = 1;
+    for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11D; }
+    for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  })();
+  function mul(a, b) { return (a && b) ? EXP[LOG[a] + LOG[b]] : 0; }
+  function rsDivisor(degree) {
+    const res = new Array(degree).fill(0); res[degree - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < degree; i++) {
+      for (let j = 0; j < res.length; j++) { res[j] = mul(res[j], root); if (j + 1 < res.length) res[j] ^= res[j + 1]; }
+      root = mul(root, 2);
+    }
+    return res;
+  }
+  function rsRemainder(data, divisor) {
+    const res = new Array(divisor.length).fill(0);
+    for (const b of data) {
+      const factor = b ^ res.shift();
+      res.push(0);
+      divisor.forEach((c, i) => { res[i] ^= mul(c, factor); });
+    }
+    return res;
+  }
+  const VERSIONS = [null,
+    { total: 26, ecc: 7, groups: [[1, 19]] },
+    { total: 44, ecc: 10, groups: [[1, 34]] },
+    { total: 70, ecc: 15, groups: [[1, 55]] },
+    { total: 100, ecc: 20, groups: [[1, 80]] },
+    { total: 134, ecc: 26, groups: [[1, 108]] },
+    { total: 172, ecc: 18, groups: [[2, 68]] },
+    { total: 196, ecc: 20, groups: [[2, 78]] },
+    { total: 242, ecc: 24, groups: [[2, 97]] },
+    { total: 292, ecc: 30, groups: [[2, 116]] },
+    { total: 346, ecc: 18, groups: [[2, 68], [2, 69]] }];
+  const CAPACITY = [0, 17, 32, 53, 78, 106, 134, 154, 192, 230, 271];
+  const ALIGN = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
+
+  function encode(text) {
+    const bytes = new TextEncoder().encode(text);
+    let ver = 1;
+    while (ver <= 10 && CAPACITY[ver] < bytes.length) ver++;
+    if (ver > 10) throw new Error('Text too long for a QR code');
+    const info = VERSIONS[ver];
+    const bits = [];
+    const put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    put(0b0100, 4);
+    put(bytes.length, ver < 10 ? 8 : 16);
+    for (const b of bytes) put(b, 8);
+    const dataCap = info.groups.reduce((s, g) => s + g[0] * g[1], 0);
+    const capBits = dataCap * 8;
+    put(0, Math.min(4, Math.max(0, capBits - bits.length)));
+    while (bits.length % 8) bits.push(0);
+    const pad = [0xEC, 0x11]; let pi = 0;
+    while (bits.length < capBits) put(pad[pi++ % 2], 8);
+    const data = [];
+    for (let i = 0; i < bits.length; i += 8) { let b = 0; for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; data.push(b); }
+    const blocks = [];
+    let off = 0;
+    for (const [count, len] of info.groups) {
+      for (let i = 0; i < count; i++) {
+        const block = data.slice(off, off + len); off += len;
+        blocks.push({ data: block, ecc: rsRemainder(block, rsDivisor(info.ecc)) });
+      }
+    }
+    const finalWords = [];
+    const maxDataLen = Math.max(...blocks.map(b => b.data.length));
+    for (let i = 0; i < maxDataLen; i++) for (const b of blocks) if (i < b.data.length) finalWords.push(b.data[i]);
+    for (let i = 0; i < info.ecc; i++) for (const b of blocks) finalWords.push(b.ecc[i]);
+
+    const size = ver * 4 + 17;
+    const modules = Array.from({ length: size }, () => new Array(size).fill(null));
+    const isFunc = Array.from({ length: size }, () => new Array(size).fill(false));
+    const setFunc = (r, c, v) => { modules[r][c] = v ? 1 : 0; isFunc[r][c] = true; };
+    function finder(r, c) {
+      for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        const v = (dr >= 0 && dr <= 6 && (dc === 0 || dc === 6)) || (dc >= 0 && dc <= 6 && (dr === 0 || dr === 6)) || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4);
+        setFunc(rr, cc, v);
+      }
+    }
+    finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+    for (let i = 8; i < size - 8; i++) { setFunc(6, i, i % 2 === 0); setFunc(i, 6, i % 2 === 0); }
+    for (const r of ALIGN[ver]) for (const c of ALIGN[ver]) {
+      // Skip only the three finder corners; centres on the timing row/column must still be drawn
+      if ((r <= 8 && c <= 8) || (r <= 8 && c >= size - 9) || (r >= size - 9 && c <= 8)) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++)
+        setFunc(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+    }
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
+      const b18 = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const bit = (b18 >>> i) & 1;
+        setFunc(Math.floor(i / 3), size - 11 + (i % 3), bit);
+        setFunc(size - 11 + (i % 3), Math.floor(i / 3), bit);
+      }
+    }
+    for (let i = 0; i < 9; i++) { if (modules[8][i] === null) setFunc(8, i, false); if (modules[i][8] === null) setFunc(i, 8, false); }
+    for (let i = 0; i < 8; i++) { setFunc(8, size - 1 - i, false); setFunc(size - 1 - i, 8, false); }
+    setFunc(size - 8, 8, true);
+    const allBits = [];
+    for (const cw of finalWords) for (let i = 7; i >= 0; i--) allBits.push((cw >>> i) & 1);
+    let bitIdx = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const col = right - j;
+          const upward = ((right + 1) & 2) === 0;
+          const row = upward ? size - 1 - vert : vert;
+          if (modules[row][col] === null) modules[row][col] = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
+        }
+      }
+    }
+    function maskBit(mask, r, c) {
+      switch (mask) {
+        case 0: return (r + c) % 2 === 0;
+        case 1: return r % 2 === 0;
+        case 2: return c % 3 === 0;
+        case 3: return (r + c) % 3 === 0;
+        case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+        case 5: return ((r * c) % 2 + (r * c) % 3) === 0;
+        case 6: return (((r * c) % 2 + (r * c) % 3) % 2) === 0;
+        default: return (((r + c) % 2 + (r * c) % 3) % 2) === 0;
+      }
+    }
+    function penalty(m) {
+      let p = 0;
+      for (let r = 0; r < size; r++) {
+        let run = 1, prev = m[r][0];
+        for (let c = 1; c < size; c++) {
+          if (m[r][c] === prev) { run++; if (run === 5) p += 3; else if (run > 5) p++; }
+          else { run = 1; prev = m[r][c]; }
+        }
+      }
+      for (let c = 0; c < size; c++) {
+        let run = 1, prev = m[0][c];
+        for (let r = 1; r < size; r++) {
+          if (m[r][c] === prev) { run++; if (run === 5) p += 3; else if (run > 5) p++; }
+          else { run = 1; prev = m[r][c]; }
+        }
+      }
+      for (let r = 0; r < size - 1; r++) for (let c = 0; c < size - 1; c++) {
+        const v = m[r][c];
+        if (v === m[r][c + 1] && v === m[r + 1][c] && v === m[r + 1][c + 1]) p += 3;
+      }
+      const pat = (a, b, c, d, e, f, g) => a === 1 && b === 0 && c === 1 && d === 1 && e === 1 && f === 0 && g === 1;
+      for (let r = 0; r < size; r++) for (let c = 0; c < size - 6; c++)
+        if (pat(m[r][c], m[r][c + 1], m[r][c + 2], m[r][c + 3], m[r][c + 4], m[r][c + 5], m[r][c + 6])) p += 40;
+      for (let c = 0; c < size; c++) for (let r = 0; r < size - 6; r++)
+        if (pat(m[r][c], m[r + 1][c], m[r + 2][c], m[r + 3][c], m[r + 4][c], m[r + 5][c], m[r + 6][c])) p += 40;
+      let dark = 0;
+      for (const row of m) for (const v of row) if (v) dark++;
+      const total = size * size;
+      p += Math.max(0, Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+      return p;
+    }
+    let best = null, bestMask = 0, bestM = null;
+    for (let mask = 0; mask < 8; mask++) {
+      const m = modules.map((row, r) => row.map((v, c) => (isFunc[r][c] ? v : (v ^ (maskBit(mask, r, c) ? 1 : 0)))));
+      let d = (1 << 3) | mask, rem = d;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+      const fmt = ((d << 10) | rem) ^ 0x5412;
+      for (let i = 0; i <= 5; i++) m[8][i] = (fmt >> (14 - i)) & 1;
+      m[8][7] = (fmt >> 8) & 1; m[8][8] = (fmt >> 7) & 1; m[7][8] = (fmt >> 6) & 1;
+      for (let i = 9; i < 15; i++) m[14 - i][8] = (fmt >> (14 - i)) & 1;
+      for (let i = 0; i < 8; i++) m[size - 1 - i][8] = (fmt >> (14 - i)) & 1;
+      for (let i = 8; i < 15; i++) m[8][size - 15 + i] = (fmt >> (14 - i)) & 1;
+      m[size - 8][8] = 1;
+      const pen = penalty(m);
+      if (best === null || pen < best) { best = pen; bestMask = mask; bestM = m; }
+    }
+    return { size, modules: bestM, version: ver, mask: bestMask };
+  }
+  function toSvg(text, scale) {
+    const q = encode(text);
+    const s = scale || 6, quiet = 4;
+    const dim = (q.size + quiet * 2) * s;
+    let rects = '';
+    for (let r = 0; r < q.size; r++) for (let c = 0; c < q.size; c++)
+      if (q.modules[r][c]) rects += '<rect x="' + ((c + quiet) * s) + '" y="' + ((r + quiet) * s) + '" width="' + s + '" height="' + s + '"/>';
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + dim + '" height="' + dim + '" viewBox="0 0 ' + dim + ' ' + dim + '" shape-rendering="crispEdges"><rect width="' + dim + '" height="' + dim + '" fill="#fff"/>' + rects + '</svg>';
+  }
+  return { encode, toSvg };
+})();
+
+/* ---------- App ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
+
+let MENU = [], SETTINGS = { gstPercent: 5, earnPerHundred: 10, redeemBlockPoints: 10, redeemBlockValue: 5, tableCount: 20 };
+let STATIC_MODE = false; // true on static hosting (e.g. GitHub Pages): menu from menu.json, ordering disabled
+let BASE_URL = location.origin, TOKEN = null, TABLE_NO = null;
+let CART = new Map(), ORDERS = [], LINKS = [], LAST_ORDER = null, LOYALTY = 0;
+let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
+  return j;
+}
+async function loadConfig() { try { const c = await api('/api/config'); if (c.baseUrl) BASE_URL = c.baseUrl.replace(/\/$/, ''); } catch (e) {} }
+async function loadMenu() {
+  try { const j = await api('/api/menu'); MENU = j.dishes || []; return; } catch (e) {}
+  // Static-hosting fallback (GitHub Pages has no /api): bundled menu.json.
+  try {
+    const r = await fetch('menu.json');
+    const j = await r.json();
+    if (Array.isArray(j.dishes) && j.dishes.length) { MENU = j.dishes; STATIC_MODE = true; }
+  } catch (e) {}
+}
+async function loadSettings() { try { SETTINGS = await api('/api/settings'); } catch (e) {} }
+async function loadOrders() { try { const j = await api('/api/orders'); ORDERS = j.orders || []; } catch (e) {} }
+async function loadLinks() { try { const j = await api('/api/table-links'); LINKS = j.links || []; } catch (e) {} }
+function dishById(id) { return MENU.find(d => d.id === Number(id)); }
+function tableLink(token) { return BASE_URL + '/#t-' + token; }
+
+function show(id) {
+  for (const v of ['view-notice', 'view-invalid', 'view-customer', 'view-owner']) $('#' + v).classList.add('hidden');
+  $('#' + id).classList.remove('hidden');
+  $('#mainWrap').classList.toggle('wide', id === 'view-owner');
+  $('#topbarInner').classList.toggle('wide', id === 'view-owner');
+}
+function setTopRight(html) { $('#topRight').innerHTML = html; }
+
+async function route() {
+  const h = location.hash || '';
+  if (h === '#owner') { setTopRight('<a class="btn ghost small" href="#">Customer menu</a>'); show('view-owner'); renderOwner(); return; }
+  if (h.startsWith('#t-')) {
+    TOKEN = h.slice(3);
+    try {
+      const r = await api('/api/resolve?token=' + encodeURIComponent(TOKEN));
+      if (r.tableNo) {
+        TABLE_NO = r.tableNo;
+        setTopRight('<span class="badge-lock">🔒 Table ' + TABLE_NO + '</span>');
+        show('view-customer');
+        renderCustomer();
+        return;
+      }
+    } catch (e) {}
+    TOKEN = null; TABLE_NO = null;
+    setTopRight('');
+    show('view-invalid');
+    return;
+  }
+  TOKEN = null; TABLE_NO = null;
+  if (STATIC_MODE) { setTopRight(''); show('view-customer'); renderCustomer(); return; }
+  setTopRight('<a class="btn ghost small" href="#owner">Owner app</a>');
+  show('view-notice');
+}
+window.addEventListener('hashchange', route);
+
+/* ---------- Customer ---------- */
+function cartLines() {
+  const lines = [];
+  for (const [id, qty] of CART) {
+    const d = dishById(id);
+    if (!d || !d.available) continue;
+    lines.push({ id: d.id, name: d.name, price: d.price, qty });
+  }
+  return lines;
+}
+function cartTotals() {
+  const lines = cartLines();
+  const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
+  const gst = Math.round(subtotal * SETTINGS.gstPercent / 100);
+  return { lines, subtotal, gst, total: subtotal + gst, count: lines.reduce((s, l) => s + l.qty, 0) };
+}
+function filteredMenu() {
+  return MENU.filter(d => {
+    if (!d.available) return false;
+    if (vegOnly && !d.veg) return false;
+    if (catFilter && d.category !== catFilter) return false;
+    if (searchQ && !(d.name + ' ' + d.description + ' ' + d.category).toLowerCase().includes(searchQ)) return false;
+    return true;
+  });
+}
+function renderCustomer() {
+  const el = $('#view-customer');
+  if (LAST_ORDER) {
+    const o = LAST_ORDER;
+    el.innerHTML = '<div class="card ticket">' +
+      '<div style="font-size:44px">✅</div><h2>Order placed!</h2>' +
+      '<div class="muted">Order number</div><div class="ordno">#' + o.orderNo + '</div>' +
+      '<p><span class="badge-lock">🔒 Table ' + o.tableNo + '</span></p>' +
+      o.items.map(i => '<div class="row" style="justify-content:space-between"><span>' + esc(i.name) + ' × ' + i.qty + '</span><b>' + inr(i.price * i.qty) + '</b></div>').join('') +
+      '<hr><div class="row" style="justify-content:space-between"><span>Subtotal</span><b>' + inr(o.subtotal) + '</b></div>' +
+      '<div class="row" style="justify-content:space-between"><span>GST (' + SETTINGS.gstPercent + '%)</span><b>' + inr(o.gst) + '</b></div>' +
+      '<div class="row" style="justify-content:space-between;font-size:18px"><span>Total</span><b>' + inr(o.total) + '</b></div>' +
+      '<p class="muted">You earned <b>' + o.points + ' loyalty points</b> · Balance: <b>' + LOYALTY + ' pts</b> (' + SETTINGS.redeemBlockPoints + ' pts = ₹' + SETTINGS.redeemBlockValue + ' off)</p>' +
+      '<button class="btn" onclick="LAST_ORDER=null;renderCustomer()">Order more</button></div>';
+    return;
+  }
+  const cats = [...new Set(MENU.filter(d => d.available).map(d => d.category))];
+  const list = filteredMenu();
+  const byCat = {};
+  for (const d of list) { (byCat[d.category] = byCat[d.category] || []).push(d); }
+  const t = cartTotals();
+  let html = '<div class="card"><h2 style="margin:0 0 4px">Tandoor Tales — Menu</h2>' +
+    '<p class="muted" style="margin:0">' + (STATIC_MODE ? 'Menu preview — live ordering needs the full server link. Use the restaurant’s table QR link to place an order.' : 'Table ' + TABLE_NO + ' · Prices include GST at checkout · Live menu — updates automatically') + '</p>' +
+    '<div class="row wrap" style="margin-top:10px"><input id="q" type="search" placeholder="Search dishes…" value="' + esc(searchQ) + '" style="flex:1;min-width:180px">' +
+    '<label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="vegOnly" style="width:auto"' + (vegOnly ? ' checked' : '') + '> Veg only</label></div>' +
+    '<div class="row wrap" style="margin-top:8px"><select id="catSel" style="max-width:260px"><option value="">All categories</option>' +
+    cats.map(c => '<option' + (catFilter === c ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></div></div>';
+  if (!list.length) html += '<div class="card"><p class="muted">No dishes match your search.</p></div>';
+  for (const c of Object.keys(byCat)) {
+    html += '<div class="cathead">' + esc(c) + '</div>';
+    for (const d of byCat[c]) {
+      const q = CART.get(d.id) || 0;
+      html += '<div class="card"><div class="dish"><div class="tile">' + esc(d.emoji || '🍽️') + '</div><div style="flex:1">' +
+        '<h3><span class="vegdot ' + (d.veg ? 'veg' : 'nonveg') + '"></span>' + esc(d.name) + '</h3>' +
+        '<p>' + esc(d.description || '') + '</p><div class="price">' + inr(d.price) + '</div></div>' +
+        (q === 0
+          ? '<button class="btn small" onclick="setQty(' + d.id + ',1)">Add +</button>'
+          : '<span class="qty"><button onclick="setQty(' + d.id + ',' + (q - 1) + ')">−</button><b>' + q + '</b><button onclick="setQty(' + d.id + ',' + (q + 1) + ')">+</button></span>') +
+        '</div></div>';
+    }
+  }
+  if (t.count > 0) {
+    html += '<div class="cartbar"><div class="cartbar-inner">' +
+      '<div class="row" style="justify-content:space-between"><b>Your order · ' + t.count + ' item' + (t.count > 1 ? 's' : '') + '</b><b>' + inr(t.total) + '</b></div>' +
+      '<div class="muted">Subtotal ' + inr(t.subtotal) + ' + GST ' + inr(t.gst) + '</div>' +
+      (STATIC_MODE
+        ? '<div class="err" style="margin-top:8px">Live ordering is disabled on this static preview — please use the restaurant’s full server link to place an order.</div>'
+        : '<div class="row" style="margin-top:8px"><input id="mobile" type="tel" placeholder="Mobile number (10 digits)" maxlength="10" style="flex:1"><button class="btn" onclick="placeOrder()">Place order</button></div>') +
+      '<div id="orderErr"></div></div></div>';
+  }
+  el.innerHTML = html;
+  const qEl = $('#q'); if (qEl) qEl.addEventListener('input', e => { searchQ = e.target.value.trim().toLowerCase(); renderCustomer(); const nq = $('#q'); nq.focus(); nq.setSelectionRange(nq.value.length, nq.value.length); });
+  const vEl = $('#vegOnly'); if (vEl) vEl.addEventListener('change', e => { vegOnly = e.target.checked; renderCustomer(); });
+  const cEl = $('#catSel'); if (cEl) cEl.addEventListener('change', e => { catFilter = e.target.value; renderCustomer(); });
+}
+function setQty(id, qty) {
+  if (qty <= 0) CART.delete(id); else CART.set(id, Math.min(20, qty));
+  renderCustomer();
+}
+async function placeOrder() {
+  const errEl = $('#orderErr');
+  const fail = m => { if (errEl) errEl.innerHTML = '<div class="err">' + esc(m) + '</div>'; };
+  if (STATIC_MODE) return fail('Live ordering is disabled on this static preview — please use the restaurant’s full server link to place an order.');
+  const mobile = ($('#mobile') ? $('#mobile').value : '').replace(/\D/g, '');
+  if (mobile.length < 10) return fail('Please enter a valid 10-digit mobile number.');
+  const t = cartTotals();
+  if (!t.count) return fail('Your cart is empty.');
+  try {
+    const j = await api('/api/order', { method: 'POST', body: JSON.stringify({ token: TOKEN, mobile, items: t.lines.map(l => ({ id: l.id, qty: l.qty })) }) });
+    LOYALTY = j.loyaltyBalance || 0;
+    LAST_ORDER = j.order;
+    CART.clear();
+    renderCustomer();
+  } catch (e) { fail(e.message); }
+}
+
+/* ---------- Owner ---------- */
+function renderOwner() {
+  const el = $('#view-owner');
+  const tabs = [['menu', 'Menu'], ['orders', 'Orders'], ['settings', 'Settings'], ['qr', 'Table QR codes']];
+  let html = '<div class="card"><h2 style="margin:0 0 4px">Owner app</h2>' +
+    '<p class="muted" style="margin:0">Changes here update the customer website live within seconds. <a href="#">View customer menu →</a></p></div>' +
+    '<div class="tabs">' + tabs.map(t => '<button class="tab' + (ownerTab === t[0] ? ' active' : '') + '" onclick="ownerTab=\'' + t[0] + '\';renderOwner()">' + t[1] + (t[0] === 'orders' ? ' (' + ORDERS.filter(o => o.status === 'new').length + ' new)' : '') + '</button>').join('') + '</div>' +
+    '<div id="ownerBody"></div>';
+  el.innerHTML = html;
+  renderOwnerTab();
+}
+function renderOwnerTab() {
+  const body = $('#ownerBody');
+  if (!body) return;
+  if (ownerTab === 'menu') {
+    let html = '<div class="card"><h3 style="margin-top:0">Add a dish</h3><div class="row wrap">' +
+      '<input id="nd-name" placeholder="Dish name" style="flex:2;min-width:160px"><input id="nd-price" type="number" placeholder="Price ₹" style="flex:1;min-width:90px">' +
+      '<input id="nd-cat" placeholder="Category" style="flex:1;min-width:120px"><input id="nd-emoji" placeholder="🍽️" style="width:64px">' +
+      '<label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="nd-veg" checked style="width:auto"> Veg</label>' +
+      '<button class="btn" onclick="addDish()">+ Add dish</button></div>' +
+      '<input id="nd-desc" placeholder="Description (optional)" style="margin-top:8px"><div id="addErr"></div></div>';
+    html += '<div class="card"><div style="overflow-x:auto"><table><tr><th>Dish</th><th>Category</th><th>Price</th><th>Veg</th><th>Shown</th><th></th></tr>';
+    for (const d of MENU) {
+      html += '<tr><td><b>' + esc(d.name) + '</b><br><span class="muted">' + esc(d.description || '') + '</span></td>' +
+        '<td>' + esc(d.category) + '</td>' +
+        '<td><input type="number" value="' + d.price + '" id="price-' + d.id + '" style="width:84px;padding:6px"> <button class="btn small ghost" onclick="savePrice(' + d.id + ')">Save</button></td>' +
+        '<td>' + (d.veg ? '🟢 Veg' : '🔴 Non-veg') + '</td>' +
+        '<td><button class="btn small ghost" onclick="toggleAvail(' + d.id + ',' + (!d.available) + ')">' + (d.available ? 'Hide' : 'Show') + '</button></td>' +
+        '<td><button class="btn small danger" onclick="deleteDish(' + d.id + ',\'' + esc(d.name).replace(/'/g, "\\'") + '\')">Delete</button></td></tr>';
+    }
+    html += '</table></div></div>';
+    body.innerHTML = html;
+  } else if (ownerTab === 'orders') {
+    if (!ORDERS.length) { body.innerHTML = '<div class="card"><p class="muted">No orders yet. Orders from customers will appear here live.</p></div>'; return; }
+    let html = '';
+    for (const o of ORDERS) {
+      html += '<div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap">' +
+        '<b>Order #' + o.orderNo + ' · 🔒 Table ' + o.tableNo + '</b>' +
+        '<span class="pill ' + o.status + '">' + o.status.toUpperCase() + '</span></div>' +
+        '<p class="muted" style="margin:6px 0">' + esc(o.mobile) + ' · ' + new Date(o.createdAt).toLocaleString('en-IN') + '</p>' +
+        o.items.map(i => '<div class="row" style="justify-content:space-between"><span>' + esc(i.name) + ' × ' + i.qty + '</span><span>' + inr(i.price * i.qty) + '</span></div>').join('') +
+        '<hr><div class="row" style="justify-content:space-between"><span>Subtotal ' + inr(o.subtotal) + ' + GST ' + inr(o.gst) + '</span><b>Total ' + inr(o.total) + '</b></div>' +
+        '<p class="muted">Loyalty: +' + o.points + ' pts</p>' +
+        (o.status === 'new' ? '<div class="row"><button class="btn small" onclick="setStatus(' + o.orderNo + ',\'served\')">Mark served</button><button class="btn small danger" onclick="setStatus(' + o.orderNo + ',\'cancelled\')">Cancel</button></div>' : '') +
+        '</div>';
+    }
+    body.innerHTML = html;
+  } else if (ownerTab === 'settings') {
+    body.innerHTML = '<div class="card"><h3 style="margin-top:0">Settings</h3>' +
+      '<label>GST %</label><input id="s-gst" type="number" value="' + SETTINGS.gstPercent + '">' +
+      '<label>Loyalty points earned per ₹100 spent</label><input id="s-earn" type="number" value="' + SETTINGS.earnPerHundred + '">' +
+      '<label>Points needed for one reward block</label><input id="s-rp" type="number" value="' + SETTINGS.redeemBlockPoints + '">' +
+      '<label>₹ off per reward block</label><input id="s-rv" type="number" value="' + SETTINGS.redeemBlockValue + '">' +
+      '<label>Number of tables</label><input id="s-tc" type="number" value="' + SETTINGS.tableCount + '">' +
+      '<div style="margin-top:12px"><button class="btn" onclick="saveSettings()">Save settings</button></div><div id="setMsg"></div></div>';
+  } else if (ownerTab === 'qr') {
+    let html = '<div class="card"><p style="margin:0">Print one QR per table and stick it on that table. Scanning opens that table\'s menu directly — locked, with no table chooser.</p></div><div class="qrgrid">';
+    for (const l of LINKS) {
+      const link = tableLink(l.token);
+      let qr = '';
+      try { qr = QRCode.toSvg(link, 5); } catch (e) { qr = '<p class="err">QR failed: ' + esc(e.message) + '</p>'; }
+      html += '<div class="card"><h3 style="margin:0 0 6px">Table ' + l.tableNo + '</h3>' + qr +
+        '<div class="linktext">' + esc(link) + '</div>' +
+        '<div class="row" style="justify-content:center;flex-wrap:wrap">' +
+        '<button class="btn small" onclick="openTable(' + l.tableNo + ')">Open menu</button>' +
+        '<button class="btn small ghost" onclick="copyText(\'' + link.replace(/'/g, "\\'") + '\',this)">Copy link</button>' +
+        '<button class="btn small ghost" onclick="printCard(' + l.tableNo + ')">Print card</button>' +
+        '<button class="btn small danger" onclick="regenLink(' + l.tableNo + ')">Regenerate</button></div></div>';
+    }
+    html += '</div>';
+    body.innerHTML = html;
+  }
+}
+function openTable(n) {
+  const l = LINKS.find(x => x.tableNo === n);
+  if (l) location.hash = '#t-' + l.token;
+}
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); } catch (e) {
+    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e2) {} ta.remove();
+  }
+  if (btn) { const old = btn.textContent; btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = old, 1500); }
+}
+function printCard(n) {
+  const l = LINKS.find(x => x.tableNo === n);
+  if (!l) return;
+  const link = tableLink(l.token);
+  const svg = QRCode.toSvg(link, 8);
+  const w = window.open('', '_blank', 'width=480,height=640');
+  if (!w) { alert('Please allow pop-ups to print the card.'); return; }
+  w.document.write('<!DOCTYPE html><html><head><title>Table ' + n + ' — Tandoor Tales</title><style>body{font-family:sans-serif;text-align:center;padding:24px}h1{margin:8px 0 0}p{color:#444;word-break:break-all}</style></head><body><h1>Tandoor Tales</h1><h2>Table ' + n + '</h2>' + svg + '<p>Scan to order from your table</p><p>' + link.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p><script>window.onload=function(){window.print();}<\/script></body></html>');
+  w.document.close();
+}
+async function regenLink(n) {
+  if (!confirm('Regenerate Table ' + n + '\'s link? The old printed QR will stop working immediately.')) return;
+  const j = await api('/api/table-links/' + n + '/regenerate', { method: 'POST' });
+  const l = LINKS.find(x => x.tableNo === n);
+  if (l) l.token = j.token;
+  renderOwnerTab();
+}
+async function addDish() {
+  const name = $('#nd-name').value.trim(), price = Number($('#nd-price').value);
+  const err = $('#addErr');
+  if (!name || !(price > 0)) { err.innerHTML = '<div class="err">Dish name and a valid price are required.</div>'; return; }
+  await api('/api/dishes', { method: 'POST', body: JSON.stringify({ name, price, category: $('#nd-cat').value.trim() || 'Starters', emoji: $('#nd-emoji').value.trim() || '🍽️', veg: $('#nd-veg').checked, description: $('#nd-desc').value.trim() }) });
+  await loadMenu(); renderOwnerTab();
+}
+async function savePrice(id) {
+  const v = Number($('#price-' + id).value);
+  if (!(v > 0)) return alert('Enter a valid price.');
+  await api('/api/dishes/' + id, { method: 'PATCH', body: JSON.stringify({ price: v }) });
+  await loadMenu();
+}
+async function toggleAvail(id, avail) {
+  await api('/api/dishes/' + id, { method: 'PATCH', body: JSON.stringify({ available: avail }) });
+  await loadMenu(); renderOwnerTab();
+}
+async function deleteDish(id, name) {
+  if (!confirm('Delete "' + name + '" permanently?')) return;
+  await api('/api/dishes/' + id, { method: 'DELETE' });
+  await loadMenu(); renderOwnerTab();
+}
+async function setStatus(no, status) {
+  await api('/api/orders/' + no + '/status', { method: 'POST', body: JSON.stringify({ status }) });
+  await loadOrders(); renderOwnerTab();
+}
+async function saveSettings() {
+  await api('/api/settings', { method: 'POST', body: JSON.stringify({
+    gstPercent: Number($('#s-gst').value), earnPerHundred: Number($('#s-earn').value),
+    redeemBlockPoints: Number($('#s-rp').value), redeemBlockValue: Number($('#s-rv').value),
+    tableCount: Number($('#s-tc').value) }) });
+  await loadSettings(); await loadLinks();
+  $('#setMsg').innerHTML = '<div class="ok">Settings saved.</div>';
+  renderOwnerTab();
+}
+
+/* ---------- Polling + init ---------- */
+let pollTimer = null;
+async function poll() {
+  try {
+    await loadMenu();
+    if (location.hash === '#owner' && ownerTab === 'orders') { await loadOrders(); renderOwnerTab(); }
+    else if (location.hash.startsWith('#t-')) {
+      // re-render customer view if visible (keeps prices/freshness live; cart lines re-price from fresh menu)
+      if (!$('#view-customer').classList.contains('hidden') && !LAST_ORDER) renderCustomer();
+    }
+  } catch (e) { /* server briefly unreachable — retry next tick */ }
+}
+(async function init() {
+  await loadConfig();
+  await loadMenu();
+  await loadSettings();
+  await loadOrders();
+  await loadLinks();
+  route();
+  pollTimer = setInterval(poll, 5000);
+})();
+</script>
+</body>
+</html>
