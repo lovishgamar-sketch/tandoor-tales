@@ -231,23 +231,68 @@ function floodCheck(scope, mobile) {
   return true;
 }
 
+// Per-IP rate limits (sliding windows, in-memory). A restaurant's customers
+// share one public IP (the shop Wi-Fi), so the order limit is generous:
+// it only stops a bot hammering the endpoint, never a busy restaurant.
+const ipRate = new Map(); // key -> [epoch ms]
+function ipRateCheck(key, max, windowMs) {
+  const now = Date.now();
+  const arr = (ipRate.get(key) || []).filter(t => now - t < windowMs);
+  if (arr.length >= max) return false;
+  arr.push(now);
+  ipRate.set(key, arr);
+  return true;
+}
+const ORDER_IP_MAX = 100, ORDER_IP_WINDOW_MS = 10 * 60 * 1000; // 100 orders / 10 min / IP
+const GOOGLE_IP_MAX = 30, GOOGLE_IP_WINDOW_MS = 15 * 60 * 1000; // 30 login attempts / 15 min / IP
+
 function publicBase(req) {
   try {
     const u = fs.readFileSync(PUBLIC_URL_FILE, 'utf8').trim();
     if (u) return u.replace(/\/$/, '');
   } catch (e) { /* not written yet */ }
-  const host = req.headers['x-forwarded-host'] || req.headers.host || ('localhost:' + PORT);
+  // Prefer the Host the request actually arrived on. x-forwarded-host is
+  // client-settable, so trusting it first would let a spoofed header put
+  // an attacker's domain into the table links the owner console shows.
+  const host = req.headers.host || req.headers['x-forwarded-host'] || ('localhost:' + PORT);
   const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
   return proto + '://' + host;
 }
 
+// ---- Security response headers (all responses) ----
+// CSP still allows the Google Sign-In button (accounts.google.com script +
+// button iframe), the app's own inline scripts/styles, dish photos from
+// any https: URL, and Google profile photos. It blocks framing by other
+// sites, plugins, and scripts from any other origin.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://accounts.google.com 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://accounts.google.com",
+  "frame-src https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'"
+].join('; ');
+function securityHeaders(extra) {
+  return Object.assign({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Content-Security-Policy': CONTENT_SECURITY_POLICY
+  }, extra || {});
+}
+
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, securityHeaders()));
   res.end(body);
 }
 function sendText(res, code, text, type) {
-  res.writeHead(code, { 'Content-Type': type || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, Object.assign({ 'Content-Type': type || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, securityHeaders()));
   res.end(text);
 }
 function readBody(req) {
@@ -437,7 +482,16 @@ const server = http.createServer(async (req, res) => {
       const html = fs.readFileSync(INDEX_FILE, 'utf8');
       return sendText(res, 200, html, 'text/html; charset=utf-8');
     }
-    if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+    // ---- clean table links: /t/<token> (no # in shared links) ----
+    // Serves the SPA; the client reads the token from the pathname. The
+    // legacy #t-<token> hash links still work (client fallback), so already
+    // printed QR codes keep working — tokens never change, only the URL.
+    const tMatch = p.match(/^\/t\/([0-9a-f]{32})$/i);
+    if (tMatch && method === 'GET') {
+      const html = fs.readFileSync(INDEX_FILE, 'utf8');
+      return sendText(res, 200, html, 'text/html; charset=utf-8');
+    }
+    if (p === '/favicon.ico') { res.writeHead(204, securityHeaders()); return res.end(); }
 
     // ---- PWA + login static assets (whitelisted paths only, no traversal) ----
     const STATIC_FILES = {
@@ -460,7 +514,7 @@ const server = http.createServer(async (req, res) => {
     const iconMatch = p.match(/^\/icons\/([a-z0-9\-]+\.png)$/);
     if (iconMatch) {
       const buf = fs.readFileSync(path.join(DIR, 'icons', iconMatch[1]));
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      res.writeHead(200, Object.assign({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, securityHeaders()));
       return res.end(buf);
     }
     // Dish photos: uploaded files live in DATA_DIR/images (checked first),
@@ -475,7 +529,7 @@ const server = http.createServer(async (req, res) => {
       try { buf = fs.readFileSync(path.join(IMAGES_DIR, file)); } catch (e) {}
       if (!buf) { try { buf = fs.readFileSync(path.join(DIR, 'images', file)); } catch (e) {} }
       if (!buf) return sendJson(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=86400' });
+      res.writeHead(200, Object.assign({ 'Content-Type': type, 'Cache-Control': 'public, max-age=86400' }, securityHeaders()));
       return res.end(buf);
     }
 
@@ -609,6 +663,10 @@ const server = http.createServer(async (req, res) => {
       if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
       const ip = ownerClientIp(req);
       if (failCount(googleFails, ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
+      // Total-attempt cap (valid or not): token verification is CPU-heavy
+      // (JWKS fetch + RSA verify), so a bot hammering this endpoint is
+      // throttled even before its tokens start failing.
+      if (!ipRateCheck('google:' + ip, GOOGLE_IP_MAX, GOOGLE_IP_WINDOW_MS)) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
       const b = await readBody(req);
       if (b.role !== 'owner' && b.role !== 'customer') return sendJson(res, 400, { error: 'role must be owner or customer' });
       let claims;
@@ -686,24 +744,13 @@ const server = http.createServer(async (req, res) => {
       store.save();
       return sendJson(res, 200, { ok: true, settings: cust.settings, name: cust.settings.displayName || cust.name });
     }
-    // ---- Google login (customer identity only) ----
-    // POST /api/auth/customer/google {idToken} verifies the token
-    // server-side and returns the verified identity. It issues NO session
-    // token and creates NO tenant — a customer login must never grant
-    // owner access or spawn a shop.
-    if (p === '/api/auth/customer/google' && method === 'POST') {
-      if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
-      const b = await readBody(req);
-      try {
-        const claims = await verifyGoogleIdToken(b.idToken);
-        return sendJson(res, 200, { ok: true, email: claims.email, name: claims.name, picture: claims.picture });
-      } catch (e) {
-        return sendJson(res, 401, { error: 'Google sign-in failed: ' + e.message });
-      }
-    }
     // ---- Login config + disabled mobile login ----
     // Login is Google-only. The old mobile/OTP endpoints are kept as stubs
     // that always answer 503, so nothing can (re)activate them by accident.
+    // (The old verify-only /api/auth/customer/google endpoint and the
+    // legacy mobile-loyalty /api/loyalty endpoint were removed: neither is
+    // used by the client, and /api/loyalty leaked any phone number's points
+    // to anyone holding a table token.)
     if (p === '/api/auth/config' && method === 'GET') {
       return sendJson(res, 200, { googleConfigured: !!googleClientId() });
     }
@@ -711,6 +758,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 503, { error: 'Mobile login is not available. Please sign in with Google.', code: 'OTP_NOT_AVAILABLE' });
     }
     if (p === '/api/order' && method === 'POST') {
+      // Per-IP brake on order placement (on top of the per-table+mobile
+      // flood guard below): stops a bot spamming orders from one address.
+      if (!ipRateCheck('order:' + ownerClientIp(req), ORDER_IP_MAX, ORDER_IP_WINDOW_MS)) return sendJson(res, 429, { error: 'Too many orders. Please wait a few minutes and try again.' });
       const b = await readBody(req);
       const found = resolveTableToken(b.token);
       if (!found) return sendJson(res, 400, { error: 'Invalid or expired table link. Please scan the QR on your table again.' });
@@ -782,14 +832,6 @@ const server = http.createServer(async (req, res) => {
       order.status = b.status;
       store.save();
       return sendJson(res, 200, { order });
-    }
-    if (p === '/api/loyalty' && method === 'GET') {
-      // Loyalty is per-shop: the table token picks the tenant.
-      const found = resolveTableToken(url.searchParams.get('token'));
-      if (!found) return sendJson(res, 400, { error: 'A valid table link is required.' });
-      const store = storeForSub(found.sub);
-      const mobile = String(url.searchParams.get('mobile') || '').replace(/\D/g, '').slice(-10);
-      return sendJson(res, 200, { mobile, points: store.data.loyalty[mobile] || 0 });
     }
     if (p === '/api/dishes' && method === 'POST') {
       const sess = requireOwner(req, res); if (!sess) return;
@@ -894,7 +936,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'not found' });
   } catch (e) {
     console.error(e);
-    return sendJson(res, 500, { error: 'server error: ' + e.message });
+    // Never leak internals (stack traces, paths, messages) to the client.
+    return sendJson(res, 500, { error: 'server error' });
   }
 });
 

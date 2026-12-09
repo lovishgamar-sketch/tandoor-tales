@@ -9,7 +9,8 @@ customers open the menu, build a cart and place an order, and the owner sees
 live orders, edits the menu and prices, and manages table QR codes.
 
 - **Customer menu** — search, veg-only filter, categories, cart, order ticket,
-  GST, loyalty points. Open from a table link (`#t-<token>`) — the table is
+  GST, loyalty points. Open from a table link (`/t/<token>` — clean path, no
+  `#` in shared links; old `#t-<token>` links keep working) — the table is
   locked in, there is no table-number chooser.
 - **Owner app** (`#owner`) — edit prices, add/hide/delete dishes, live orders
   (mark served / cancel), settings (shop name, GST, loyalty rule, table
@@ -31,10 +32,19 @@ live orders, edits the menu and prices, and manages table QR codes.
   setup.)
 - **Security** — 32-char per-table tokens, server-side token validation and
   price/availability re-validation, 5 orders per table+mobile per 5 min flood
-  guard. Regenerating a table link kills the old one instantly. Owner
-  endpoints require a session token bound to that owner's shop; the Google
-  ID token is verified server-side against Google's keys (RS256, issuer,
-  audience, expiry) — never just decoded in the browser.
+  guard, plus a per-IP cap (100 orders / 10 min) and a per-IP cap on Google
+  login attempts (30 / 15 min). Regenerating a table link kills the old one
+  instantly. Owner endpoints require a Google session with role=owner for
+  that tenant; customer endpoints require a customer session AND a valid
+  table token for that shop; a token from one shop can never read another
+  shop's menu, orders or links. The Google ID token is verified server-side
+  against Google's keys (RS256, issuer, audience, expiry) — never just
+  decoded in the browser. Responses carry security headers (CSP, nosniff,
+  frame-ancestors, no-store on API), error responses never leak internals,
+  and dish data is HTML-escaped before rendering (no stored XSS via dish
+  names/emojis). Nothing is reachable from a bare link: trimming a table
+  link shows only the scan-QR notice, and the owner console never renders
+  without a valid owner session.
 - **Live sync** — the menu polls every 5s, so owner edits appear within
   seconds with no reload.
 - **Installable app (PWA)** — `manifest.json` + `sw.js` + icons in

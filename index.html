@@ -430,7 +430,13 @@ async function loadSettings() { try { SETTINGS = await api('/api/settings'); } c
 async function loadOrders() { try { const j = await api('/api/orders'); ORDERS = j.orders || []; } catch (e) {} }
 async function loadLinks() { try { const j = await api('/api/table-links'); LINKS = j.links || []; } catch (e) {} }
 function dishById(id) { return MENU.find(d => d.id === Number(id)); }
-function tableLink(token) { return BASE_URL + '/#t-' + token; }
+function tableLink(token) { return BASE_URL + '/t/' + token; }
+// Navigate to a table link without a full reload (clean path, no #).
+function goTableLink() {
+  if (TOKEN) { history.pushState(null, '', '/t/' + TOKEN); }
+  else { history.pushState(null, '', '/'); }
+  route();
+}
 
 function show(id) {
   for (const v of ['view-notice', 'view-invalid', 'view-customer', 'view-owner', 'view-profile']) $('#' + v).classList.add('hidden');
@@ -504,8 +510,7 @@ function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidd
    earn points on orders there, but it can never open the owner console or
    touch owner data. Scan another restaurant's QR and the shop switches,
    no re-login needed. (The old verify-only endpoint
-   /api/auth/customer/google still exists on the server but is no longer
-   used by this client.) */
+   /api/auth/customer/google was removed from the server — it is not used.) */
 function googleClientId() { return (window.APP_CONFIG && window.APP_CONFIG.GOOGLE_CLIENT_ID) || ''; }
 async function handleGoogleCredential(resp) {
   const msg = $('#googleMsg');
@@ -579,14 +584,21 @@ async function route() {
     // A customer session opens only the customer profile view — never the
     // owner console. Without a customer session this is just the notice.
     if (!CUSTOMER_TOKEN) { setTopRight(''); show('view-notice'); return; }
-    const back = TOKEN ? '#t-' + TOKEN : '#';
+    const back = TOKEN ? '/t/' + TOKEN : '/';
     setTopRight('<a class="btn ghost small" href="' + back + '">← Back to menu</a>');
     show('view-profile');
     loadProfile();
     return;
   }
-  if (h.startsWith('#t-')) {
-    const newToken = h.slice(3);
+  // Table token: clean path /t/<token> first, legacy #t-<token> hash second
+  // (already-printed QR codes keep working — tokens never change, only the
+  // URL format). Either way the token is resolved server-side; a token from
+  // one shop can never open another shop's menu.
+  const pathTok = (location.pathname.match(/^\/t\/([0-9a-f]{32})$/i) || [])[1] || null;
+  const hashTok = h.startsWith('#t-') ? h.slice(3) : null;
+  const tableTok = pathTok || hashTok;
+  if (tableTok) {
+    const newToken = tableTok;
     // Switching restaurants (a different table QR): the cart and the last
     // order ticket belong to the old shop — drop them, then re-resolve.
     if (TOKEN && newToken !== TOKEN) { CART.clear(); LAST_ORDER = null; }
@@ -666,7 +678,10 @@ function dishTile(d) {
   var src = d.image
     ? (/^https?:\/\//.test(d.image) ? d.image : 'images/' + d.image)
     : 'images/' + dishImageFile(d.name);
-  return "<img src=\"" + src + "\" alt=\"\" loading=\"lazy\" style=\"width:100%;height:100%;object-fit:cover;border-radius:10px\" onerror='this.outerHTML=" + JSON.stringify(em) + "'>";
+  // Fallback emoji via a data attribute (HTML-escaped): never interpolate
+  // dish data into an inline handler — an emoji containing a quote could
+  // otherwise break out of the attribute (stored XSS).
+  return "<img src=\"" + src + "\" alt=\"\" loading=\"lazy\" style=\"width:100%;height:100%;object-fit:cover;border-radius:10px\" data-emoji=\"" + esc(em) + "\" onerror=\"this.outerHTML=this.dataset.emoji\">";
 }
 function renderCustomer() {
   const el = $('#view-customer');
@@ -801,7 +816,7 @@ function renderProfile(p) {
     '<label>Display name</label><input id="custDisplayName" type="text" maxlength="60" value="' + esc(s.displayName || '') + '" placeholder="' + esc(p.name || '') + '" style="width:100%;padding:10px;border:1px solid #ddd;border-radius:8px;margin:6px 0 12px">' +
     '<label style="display:flex;gap:8px;align-items:center"><input id="custVegOnly" type="checkbox"' + (s.vegOnly ? ' checked' : '') + '> Show veg dishes only</label>' +
     '<div class="row" style="margin-top:14px"><button class="btn" onclick="saveCustomerSettings()">Save settings</button><span id="custSettingsMsg" class="muted"></span></div></div>' +
-    '<div class="row" style="margin-top:16px"><button class="btn ghost" onclick="logout();location.hash=(TOKEN?\'#t-\'+TOKEN:\'#\')">Logout</button><a class="btn ghost" href="privacy.html">Privacy Policy</a></div>';
+    '<div class="row" style="margin-top:16px"><button class="btn ghost" onclick="logout();goTableLink()">Logout</button><a class="btn ghost" href="privacy.html">Privacy Policy</a></div>';
 }
 async function saveCustomerSettings() {
   const msg = $('#custSettingsMsg');
@@ -961,7 +976,7 @@ function renderOwnerTab() {
         '<td><input type="number" value="' + d.price + '" id="price-' + d.id + '" style="width:84px;padding:6px"> <button class="btn small ghost" onclick="savePrice(' + d.id + ')">Save</button></td>' +
         '<td>' + (d.veg ? '🟢 Veg' : '🔴 Non-veg') + '</td>' +
         '<td><button class="btn small ghost" onclick="toggleAvail(' + d.id + ',' + (!d.available) + ')">' + (d.available ? 'Hide' : 'Show') + '</button></td>' +
-        '<td><div class="row" style="gap:6px"><button class="btn small ghost" onclick="photoEditorId=' + d.id + ';renderOwnerTab()">📷 Photo</button><button class="btn small danger" onclick="deleteDish(' + d.id + ',\'' + esc(d.name).replace(/'/g, "\\'") + '\')">Delete</button></div></td></tr>';
+        '<td><div class="row" style="gap:6px"><button class="btn small ghost" onclick="photoEditorId=' + d.id + ';renderOwnerTab()">📷 Photo</button><button class="btn small danger" data-n="' + esc(d.name) + '" onclick="deleteDish(' + d.id + ',this.dataset.n)">Delete</button></div></td></tr>';
     }
     html += '</table></div></div>';
     if (photoEditorId) {
@@ -1020,7 +1035,7 @@ function renderOwnerTab() {
 }
 function openTable(n) {
   const l = LINKS.find(x => x.tableNo === n);
-  if (l) location.hash = '#t-' + l.token;
+  if (l) { TOKEN = l.token; goTableLink(); }
 }
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); } catch (e) {
@@ -1141,7 +1156,7 @@ async function poll() {
       try { await loadOrders(); renderOwnerTab(); }
       catch (e) { if (String(e.message).indexOf('owner login required') !== -1) renderOwner(); }
     }
-    else if (location.hash.startsWith('#t-')) {
+    else if (location.hash.startsWith('#t-') || location.pathname.startsWith('/t/')) {
       // re-render customer view if visible (keeps prices/freshness live; cart lines re-price from fresh menu)
       if (!$('#view-customer').classList.contains('hidden') && !LAST_ORDER) renderCustomer();
     }
