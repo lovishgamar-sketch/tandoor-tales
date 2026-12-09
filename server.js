@@ -15,6 +15,14 @@ const PORT = Number(process.env.PORT || 3000);
 
 let db;
 function loadDb() {
+  // On a fresh persistent volume DATA_DIR may be empty: seed it from the
+  // bundled data.json shipped in the repo instead of crashing on startup.
+  if (!fs.existsSync(DATA_FILE)) {
+    const bundled = path.join(DIR, 'data.json');
+    if (bundled !== DATA_FILE && fs.existsSync(bundled)) {
+      fs.copyFileSync(bundled, DATA_FILE);
+    }
+  }
   db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
 }
 function saveDb() {
