@@ -182,6 +182,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
       return res.end(buf);
     }
+    const imgMatch = p.match(/^\/images\/([a-z0-9\-]+\.png)$/);
+    if (imgMatch) {
+      const buf = fs.readFileSync(path.join(DIR, 'images', imgMatch[1]));
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(buf);
+    }
 
     // ---- API ----
     if (p === '/api/config' && method === 'GET') {

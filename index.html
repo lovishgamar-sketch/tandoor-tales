@@ -578,6 +578,28 @@ function filteredMenu() {
     return true;
   });
 }
+// Real food photos: each dish shows images/<slug>.png where the slug is the
+// lowercase dish name with every run of non-alphanumerics replaced by one "-".
+// A few dish names do not slug to their photo file; those are mapped here.
+// If a photo is missing, the tile falls back to the dish emoji (never a
+// broken image). Owner-added dishes without a photo also use their emoji.
+var DISH_IMG_OVERRIDES = {
+  'Sarson Da Saag with Makki Roti': 'sarson-da-saag.png',
+  'Himachali Dham Thali': 'himachali-dham.png',
+  'Himachali Trout Curry': 'himachali-trout.png',
+  'Kachri ki Sabzi': 'kachri-sabzi.png',
+  'Delhi Paratha Platter': 'delhi-paratha.png',
+  'Bedmi Puri Sabzi': 'bedmi-puri.png',
+  'Tunday Galouti Kebab': 'galouti-kebab.png'
+};
+function dishImageFile(name) {
+  if (DISH_IMG_OVERRIDES[name]) return DISH_IMG_OVERRIDES[name];
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') + '.png';
+}
+function dishTile(d) {
+  var em = d.emoji || '🍽️';
+  return "<img src=\"images/" + dishImageFile(d.name) + "\" alt=\"\" loading=\"lazy\" style=\"width:100%;height:100%;object-fit:cover;border-radius:10px\" onerror='this.outerHTML=" + JSON.stringify(em) + "'>";
+}
 function renderCustomer() {
   const el = $('#view-customer');
   // Preserve a half-typed mobile number across the 5s live re-renders.
@@ -615,7 +637,7 @@ function renderCustomer() {
     html += '<div class="cathead">' + esc(c) + '</div>';
     for (const d of byCat[c]) {
       const q = CART.get(d.id) || 0;
-      html += '<div class="card"><div class="dish"><div class="tile">' + esc(d.emoji || '🍽️') + '</div><div style="flex:1">' +
+      html += '<div class="card"><div class="dish"><div class="tile">' + dishTile(d) + '</div><div style="flex:1">' +
         '<h3><span class="vegdot ' + (d.veg ? 'veg' : 'nonveg') + '"></span>' + esc(d.name) + '</h3>' +
         '<p>' + esc(d.description || '') + '</p><div class="price">' + inr(d.price) + '</div></div>' +
         (q === 0
