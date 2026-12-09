@@ -78,6 +78,17 @@
   .divider { display: flex; align-items: center; gap: 10px; color: #999; font-size: 12px; margin: 18px 0; }
   .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #e5e5e5; }
   .auth-id { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+  /* Premium login: clean white card, generous spacing, soft shadow — no clutter. */
+  .auth-card { background: #fff; border: 1px solid #e8e8e8; border-radius: 20px; padding: 38px 30px 28px; margin: 48px auto; max-width: 460px; text-align: center; box-shadow: 0 14px 44px rgba(0,0,0,.08); }
+  .auth-mark { width: 68px; height: 68px; border-radius: 50%; background: #111; color: #fff; font-size: 30px; display: flex; align-items: center; justify-content: center; margin: 0 auto 18px; }
+  .auth-card h2 { margin: 0 0 8px; font-size: 25px; letter-spacing: -0.4px; }
+  .auth-sub { color: #555; font-size: 14px; line-height: 1.65; margin: 0; }
+  .auth-note { color: #888; font-size: 12.5px; line-height: 1.6; margin: 16px 0 0; }
+  .auth-note a { color: #666; }
+  .auth-google { display: flex; justify-content: center; margin: 22px 0 4px; }
+  .auth-head { text-align: center; margin-bottom: 6px; }
+  .auth-head h2 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.3px; }
+  .auth-head .auth-sub { max-width: 340px; margin: 0 auto; }
   @media (max-width: 560px) { .topbar-inner { padding: 10px 12px; } .wrap { padding: 12px; } }
 </style>
 </head>
@@ -117,15 +128,20 @@
 <!-- Login modal (hidden until opened; login is optional — guest ordering works) -->
 <div id="loginModal" class="modal-back hidden" onclick="if(event.target===this)closeLogin()">
   <div class="modal">
-    <div class="row" style="justify-content:space-between"><h2>Login</h2><button class="btn ghost small" onclick="closeLogin()">✕ Close</button></div>
-    <p class="muted" style="margin:4px 0 0">Login is optional — you can still order as a guest from your table link. Login saves your details for faster checkout and tracks your loyalty points.</p>
-    <div style="margin-top:16px">
-      <div id="googleBtn"></div>
-      <div id="googleMsg"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn ghost small" onclick="closeLogin()">✕ Close</button></div>
+    <div class="auth-head">
+      <div class="auth-mark">🍽️</div>
+      <h2>Sign in to Tandoor Tales</h2>
+      <p class="auth-sub">Log in with Google to save your loyalty points and see your orders at this restaurant. Your points stay on your Google account and show on any device.</p>
     </div>
-    <div class="divider">or</div>
-    <div id="otpArea"></div>
-    <div id="otpMsg"></div>
+    <div class="auth-google">
+      <div id="googleBtn"></div>
+    </div>
+    <div id="googleMsg"></div>
+    <div class="divider">or continue as a guest</div>
+    <p class="auth-sub" style="text-align:center">No account needed to order — just pick your dishes and check out.</p>
+    <button class="btn ghost" style="width:100%;margin-top:12px" onclick="closeLogin()">Continue as guest</button>
+    <p class="auth-note" style="text-align:center"><a href="privacy.html">Privacy Policy</a></p>
   </div>
 </div>
 
@@ -336,16 +352,15 @@ let LIVE_API = false; // true once /api/config answers (live server); false on s
 let STATIC_MODE = false; // true on static hosting (e.g. GitHub Pages): menu from menu.json, ordering disabled
 let BASE_URL = location.origin, TOKEN = null, TABLE_NO = null;
 let CART = new Map(), ORDERS = [], LINKS = [], LAST_ORDER = null, LOYALTY = 0;
-let IDENTITY = null; // { method: 'google'|'mobile', name, email, mobile, picture } — saved in localStorage
+let IDENTITY = null; // { method: 'google', name, email, picture } — saved in localStorage
 try { IDENTITY = JSON.parse(localStorage.getItem('tt_identity') || 'null'); } catch (e) { IDENTITY = null; }
 let deferredInstallPrompt = null;
-let otpStep = 'mobile', otpMobile = '';
 let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
 
-/* ---------- Owner PIN session ---------- */
-// The owner console (#owner) is locked behind a 6-digit owner PIN. The PIN is
-// never stored here — the server checks it and returns a session token, which
-// is kept in localStorage and sent as a Bearer token on owner API calls.
+/* ---------- Owner Google session ---------- */
+// The owner console (#owner) opens only with a Google sign-in. The server
+// verifies the Google ID token and returns a session token, which is kept
+// in localStorage and sent as a Bearer token on owner API calls.
 let OWNER_TOKEN = null;
 try { OWNER_TOKEN = localStorage.getItem('tt_owner_token') || null; } catch (e) { OWNER_TOKEN = null; }
 /* ---------- Customer Google session ---------- */
@@ -432,12 +447,10 @@ function renderAuth() {
   if (!installed && deferredInstallPrompt) html += '<button class="btn ghost small" onclick="installApp()">📲 Install app</button>';
   if (STATIC_MODE) { area.innerHTML = html; return; } // login needs the live server
   if (IDENTITY) {
-    const label = IDENTITY.method === 'google'
-      ? ('👤 ' + (IDENTITY.name || IDENTITY.email))
-      : ('📱 +91 ' + IDENTITY.mobile);
+    const label = '👤 ' + (IDENTITY.name || IDENTITY.email);
     // A Google-logged-in customer taps their name to open their Profile
-    // (points, order history, settings). A mobile login is just a label.
-    if (IDENTITY.method === 'google' && CUSTOMER_TOKEN) {
+    // (points, order history, settings).
+    if (CUSTOMER_TOKEN) {
       html += '<button class="btn ghost small" onclick="location.hash=\'#profile\'" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</button>';
     } else {
       html += '<span class="auth-id" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</span>';
@@ -464,24 +477,16 @@ function logout() {
 }
 async function loadLoyalty() {
   // Google-logged-in customers: points live on their Google account at this
-  // shop (server-side). Mobile logins use the per-mobile balance.
-  if (CUSTOMER_TOKEN) {
-    try { const j = await api('/api/customer/profile', { auth: 'customer' }); LOYALTY = j.points || 0; if (j.settings) vegOnly = !!j.settings.vegOnly; } catch (e) {}
-    renderAuth();
-    return;
-  }
-  if (!IDENTITY || !IDENTITY.mobile || !TOKEN) return;
-  try { const j = await api('/api/loyalty?mobile=' + encodeURIComponent(IDENTITY.mobile) + '&token=' + encodeURIComponent(TOKEN)); LOYALTY = j.points || 0; } catch (e) {}
+  // shop (server-side). Guests have no points.
+  if (!CUSTOMER_TOKEN) return;
+  try { const j = await api('/api/customer/profile', { auth: 'customer' }); LOYALTY = j.points || 0; if (j.settings) vegOnly = !!j.settings.vegOnly; } catch (e) {}
   renderAuth();
 }
 function openLogin() {
   if (STATIC_MODE) return;
-  otpStep = 'mobile'; otpMobile = '';
   const m = $('#loginModal'); if (!m) return;
   m.classList.remove('hidden');
-  $('#otpMsg').innerHTML = '';
   renderGoogleButton();
-  renderOtpStep();
 }
 function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidden'); }
 
@@ -508,7 +513,7 @@ async function handleGoogleCredential(resp) {
     CUSTOMER_TOKEN = j.token;
     try { localStorage.setItem('tt_customer_token', CUSTOMER_TOKEN); } catch (e) {}
     const c = j.customer || {};
-    setIdentity({ method: 'google', name: c.name || c.email, email: c.email, picture: c.photo || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
+    setIdentity({ method: 'google', name: c.name || c.email, email: c.email, picture: c.photo || '' });
     LOYALTY = c.points || 0;
     await loadLoyalty();
     closeLogin();
@@ -543,53 +548,6 @@ function renderGoogleButton() {
   } catch (e) {
     msg.innerHTML = '<div class="err">Could not start Google sign-in. Please try again later.</div>';
   }
-}
-
-/* Mobile OTP login. The server sends a real SMS via MSG91/Twilio; if no SMS
-   provider is configured it answers 503 and the UI says so honestly — no
-   demo/fake OTP is ever generated or accepted. */
-function renderOtpStep() {
-  const area = $('#otpArea'); if (!area) return;
-  if (otpStep === 'code') {
-    area.innerHTML = '<label>Enter the 6-digit code sent to +91 ' + esc(otpMobile) + '</label>' +
-      '<div class="row"><input id="otpCode" type="tel" inputmode="numeric" placeholder="6-digit code" maxlength="6" style="flex:1"><button class="btn" onclick="verifyOtp()">Verify</button></div>' +
-      '<div class="row" style="margin-top:8px"><button class="btn ghost small" onclick="otpStep=\'mobile\';renderOtpStep()">Change number</button><button class="btn ghost small" onclick="sendOtp()">Resend code</button></div>';
-  } else {
-    area.innerHTML = '<label>Mobile number</label>' +
-      '<div class="row"><input id="otpMobile" type="tel" inputmode="numeric" placeholder="10-digit mobile" maxlength="10" style="flex:1"><button class="btn" onclick="sendOtp()">Send OTP</button></div>' +
-      '<p class="muted">We will text you a 6-digit code. Standard SMS charges may apply.</p>';
-  }
-}
-async function sendOtp() {
-  const err = $('#otpMsg');
-  const input = $('#otpMobile');
-  const mobile = (input ? input.value : otpMobile).replace(/\D/g, '');
-  if (!/^[6-9]\d{9}$/.test(mobile)) { err.innerHTML = '<div class="err">Please enter a valid 10-digit Indian mobile number.</div>'; return; }
-  err.innerHTML = '<p class="muted">Sending code…</p>';
-  try {
-    const j = await api('/api/auth/send-otp', { method: 'POST', body: JSON.stringify({ mobile }) });
-    otpMobile = j.mobile || mobile; otpStep = 'code';
-    err.innerHTML = '';
-    renderOtpStep();
-  } catch (e) {
-    if (String(e.message).indexOf('OTP service not configured') !== -1) {
-      err.innerHTML = '<div class="err">OTP login is not set up yet — the SMS provider is not configured. Please order as a guest from your table link, or ask the restaurant owner to enable OTP login (see README).</div>';
-    } else {
-      err.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
-    }
-  }
-}
-async function verifyOtp() {
-  const err = $('#otpMsg');
-  const code = ($('#otpCode') ? $('#otpCode').value : '').replace(/\D/g, '');
-  if (code.length !== 6) { err.innerHTML = '<div class="err">Please enter the 6-digit code.</div>'; return; }
-  err.innerHTML = '<p class="muted">Verifying…</p>';
-  try {
-    const j = await api('/api/auth/verify-otp', { method: 'POST', body: JSON.stringify({ mobile: otpMobile, otp: code }) });
-    setIdentity({ method: 'mobile', mobile: j.mobile, name: '', email: '', picture: '' });
-    await loadLoyalty();
-    closeLogin();
-  } catch (e) { err.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
 }
 
 /* Installable app (PWA): the browser fires beforeinstallprompt when the app
@@ -747,7 +705,7 @@ function renderCustomer() {
       '<div class="muted">Subtotal ' + inr(t.subtotal) + ' + GST ' + inr(t.gst) + '</div>' +
       (STATIC_MODE
         ? '<div class="err" style="margin-top:8px">Live ordering is disabled on this static preview — please use the restaurant’s full server link to place an order.</div>'
-        : '<div class="row" style="margin-top:8px"><input id="mobile" type="tel" placeholder="Mobile number (10 digits)" maxlength="10" value="' + esc(typedMobile || (IDENTITY && IDENTITY.mobile ? IDENTITY.mobile : '')) + '" style="flex:1"><button class="btn" onclick="placeOrder()">Place order</button></div>') +
+        : '<div class="row" style="margin-top:8px"><input id="mobile" type="tel" placeholder="Mobile number (10 digits)" maxlength="10" value="' + esc(typedMobile) + '" style="flex:1"><button class="btn" onclick="placeOrder()">Place order</button></div>') +
       '<div id="orderErr"></div></div></div>';
   }
   el.innerHTML = html;
@@ -832,7 +790,7 @@ async function saveCustomerSettings() {
     const j = await api('/api/customer/settings', { method: 'POST', auth: 'customer', body: JSON.stringify({ displayName, vegOnly: veg }) });
     vegOnly = !!(j.settings && j.settings.vegOnly); // applies to the menu filter
     if (msg) msg.textContent = 'Saved.';
-    if (IDENTITY) setIdentity({ method: 'google', name: j.name || IDENTITY.name || '', email: IDENTITY.email || '', picture: IDENTITY.picture || '', mobile: IDENTITY.mobile || '' });
+    if (IDENTITY) setIdentity({ method: 'google', name: j.name || IDENTITY.name || '', email: IDENTITY.email || '', picture: IDENTITY.picture || '' });
   } catch (e) {
     if (msg) msg.textContent = e.message;
   }
@@ -863,34 +821,26 @@ async function renderOwner() {
 }
 function renderOwnerLogin(msg) {
   const el = $('#view-owner');
-  el.innerHTML = '<div class="card" style="max-width:420px;margin:40px auto;text-align:center">' +
-    '<div style="font-size:44px">🔒</div><h2 style="margin:8px 0 4px">Owner login</h2>' +
-    '<p class="muted">Sign in with Google to open your shop — each Google account gets its own separate shop (its own menu, tables and orders).</p>' +
-    (msg ? '<div class="err">' + esc(msg) + '</div>' : '') +
-    '<div id="ownerGoogleBtn" style="margin:12px 0"></div><div id="ownerGoogleMsg"></div>' +
-    '<p class="muted" style="margin:12px 0">— or —</p>' +
-    '<p class="muted">Enter your 6-digit owner PIN to open the owner console.</p>' +
-    '<div id="ownerLoginMsg"></div>' +
-    '<input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit PIN" autocomplete="off" style="text-align:center;font-size:20px;letter-spacing:8px">' +
-    '<div style="margin-top:12px"><button class="btn" style="width:100%" onclick="ownerLogin()">Log in with PIN</button></div>' +
-    '<p class="muted" style="margin-top:12px"><a href="#">← Back to customer menu</a></p></div>';
+  el.innerHTML = '<div class="auth-card">' +
+    '<div class="auth-mark">🔒</div>' +
+    '<h2>Owner login</h2>' +
+    '<p class="auth-sub">Sign in with Google to open your shop. Each Google account is its own restaurant — its own menu, tables, orders and loyalty.</p>' +
+    (msg ? '<div class="err" style="text-align:left">' + esc(msg) + '</div>' : '') +
+    '<div id="ownerGoogleBtn" class="auth-google"></div><div id="ownerGoogleMsg"></div>' +
+    '<p class="auth-note">Only the Google account that owns this shop can open its console. Customers sign in from their table link instead.</p>' +
+    '<p class="auth-note"><a href="#">← Back to customer menu</a> &nbsp;·&nbsp; <a href="privacy.html">Privacy Policy</a></p></div>';
   renderOwnerGoogleButton();
-  const pin = $('#ownerPin');
-  if (pin) {
-    pin.focus();
-    pin.addEventListener('keydown', e => { if (e.key === 'Enter') ownerLogin(); });
-  }
 }
 /* Owner Google sign-in: the ID token is verified server-side
    (/api/auth/google), which finds-or-creates this Google account's own
-   shop and returns a session token. The PIN below stays as a fallback. */
+   shop and returns a session token. */
 function renderOwnerGoogleButton() {
   const box = $('#ownerGoogleBtn'), msg = $('#ownerGoogleMsg');
   if (!box || !msg) return;
   const cid = googleClientId();
   if (!cid) {
     box.innerHTML = '<button class="btn ghost" disabled style="width:100%">Continue with Google</button>';
-    msg.innerHTML = '<p class="muted">Google login setup pending — add the Google OAuth Client ID to enable it. You can still log in with the owner PIN below.</p>';
+    msg.innerHTML = '<p class="muted">Google login setup pending — add the Google OAuth Client ID (see README) to enable owner login.</p>';
     return;
   }
   if (!(window.google && google.accounts && google.accounts.id)) {
@@ -920,24 +870,10 @@ async function handleOwnerGoogleCredential(resp) {
     OWNER_TOKEN = j.token;
     try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
     TENANT = j.tenant || null;
-    if (TENANT) setIdentity({ method: 'google', name: TENANT.name || TENANT.email, email: TENANT.email, picture: '', mobile: '' });
+    if (TENANT) setIdentity({ method: 'google', name: TENANT.name || TENANT.email, email: TENANT.email, picture: '' });
     renderOwner();
   } catch (e) {
     if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Google sign-in failed. Please try again.') + '</div>';
-  }
-}
-async function ownerLogin() {
-  const pin = ($('#ownerPin') ? $('#ownerPin').value : '').replace(/\D/g, '');
-  const msgEl = $('#ownerLoginMsg');
-  if (pin.length !== 6) { if (msgEl) msgEl.innerHTML = '<div class="err">Please enter the 6-digit owner PIN.</div>'; return; }
-  if (msgEl) msgEl.innerHTML = '<p class="muted">Checking…</p>';
-  try {
-    const j = await api('/api/auth/owner', { method: 'POST', body: JSON.stringify({ key: pin }) });
-    OWNER_TOKEN = j.token;
-    try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
-    renderOwner();
-  } catch (e) {
-    if (msgEl) msgEl.innerHTML = '<div class="err">' + esc(e.message || 'Login failed. Please try again.') + '</div>';
   }
 }
 function renderOwnerTab() {

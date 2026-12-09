@@ -10,7 +10,7 @@ live orders, edits the menu and prices, and manages table QR codes.
 - **Owner app** (`#owner`) — edit prices, add/hide/delete dishes, live orders
   (mark served / cancel), settings (shop name, GST, loyalty rule, table
   count), per-table QR codes with copy/print/regenerate. Locked behind
-  owner login (Google or owner PIN).
+  owner login (Google only).
 - **Multi-tenant — one app, many shops** — every Google account is its own
   restaurant with completely separate data: its own menu, tables, table
   links, orders and loyalty. Log in with Gmail A and you see only shop A;
@@ -33,11 +33,10 @@ live orders, edits the menu and prices, and manages table QR codes.
   are cached for offline viewing. API calls are never cached, so orders,
   prices and loyalty always hit the live server.
 - **Login (optional — guest ordering still works)** — a Login button in the
-  top bar offers two real flows, and the logged-in identity is shown in the
-  header and pre-fills checkout. The **owner console** (`#owner`) uses the
-  same Google login (or the owner PIN as a fallback) — each Google account
-  opens its own shop, and the PIN is kept only as a fallback until Google
-  login is verified live.
+  top bar offers Google sign-in, and the logged-in identity is shown in the
+  header. The **owner console** (`#owner`) uses Google login only — each
+  Google account opens its own shop. There is no PIN login and no mobile
+  OTP login.
   - **Google — owner** — Google Identity Services button on the owner login
     screen. The ID token is verified server-side (signature, issuer,
     audience, expiry) and the owner session it issues is bound to that
@@ -63,12 +62,9 @@ live orders, edits the menu and prices, and manages table QR codes.
     consent screen (or add test users) for other accounts. The consent
     screen needs a privacy policy link: this repo ships `privacy.html`,
     served at `/privacy.html`.
-  - **Mobile OTP** — enter a 10-digit Indian mobile number, get a 6-digit
-    code by SMS, verify. Needs an SMS provider — set ONE on Render:
-    `MSG91_API_KEY` (+ optional `MSG91_TEMPLATE_ID`) or `TWILIO_SID` +
-    `TWILIO_TOKEN` + `TWILIO_FROM`. With no provider configured, the server
-    answers 503 "OTP service not configured" and the app says so honestly —
-    no demo/fake OTP is ever generated or accepted.
+  - **Mobile OTP — removed.** Login is Google-only. The old mobile/OTP
+    endpoints answer 503 "not available". (The mobile number a guest types
+    at checkout is just the order contact number, not a login.)
   - On the static GitHub Pages preview, login is hidden (it needs the live
     server) and ordering stays disabled; the menu still loads from `menu.json`.
 

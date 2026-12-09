@@ -8,9 +8,8 @@
 // data.json is kept only as the legacy store: on the FIRST Google login ever
 // it is migrated into that tenant's store (and marked claimed so no second
 // account can claim it). Customers need no login: a table QR link opens that
-// shop's menu. The owner PIN (OWNER_KEY) still works as a fallback and binds
-// to the tenant that claimed the legacy shop (or the legacy store itself
-// while it is still unclaimed).
+// shop's menu. Owner login is Google-only: a Google account's session binds
+// to its own tenant. There is no PIN login and no mobile/OTP login.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -172,9 +171,7 @@ function storeForSub(sub) {
   if (sub) return { data: getTenant(sub), save: () => saveTenant(sub) };
   return { data: db, save: saveDb };
 }
-// Store for a session: Google sessions bind to their tenant; PIN sessions
-// bind to the tenant that claimed the legacy shop (or the legacy store
-// itself while it is still unclaimed).
+// Store for a session: a Google session binds to its own tenant.
 function storeForSession(sess) {
   return storeForSub(sess ? sess.tenantSub : null);
 }
@@ -243,30 +240,20 @@ function readBody(req) {
   });
 }
 
-// ---- Owner sessions (PIN + Google) ----
-// A successful login issues a random session token; only its SHA-256 hash is
-// kept in memory (30-day expiry), together with the tenant it belongs to.
-// Every owner endpoint resolves its tenant from the session — never from
-// anything the client sends.
+// ---- Sessions (Google login only) ----
+// A successful Google login issues a random session token; only its SHA-256
+// hash is kept in memory (30-day expiry), together with the tenant it
+// belongs to. Every owner endpoint resolves its tenant from the session —
+// never from anything the client sends.
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OWNER_MAX_FAILS = 5;
 const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method, role, customerSub }
-const ownerFails = new Map();    // client IP -> [epoch ms of failed PIN attempts]
 const googleFails = new Map();   // client IP -> [epoch ms of failed Google verifications]
 
-function ownerKeyConfigured() { return !!(process.env.OWNER_KEY || '').trim(); }
 function ownerClientIp(req) {
   const fwd = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
-}
-function ownerKeyMatches(submitted) {
-  const expected = (process.env.OWNER_KEY || '').trim();
-  if (!expected) return false;
-  const a = Buffer.from(String(submitted || ''));
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
 }
 function issueOwnerSession(tenantSub, method, role, customerSub) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -379,56 +366,14 @@ async function verifyGoogleIdToken(idToken) {
   return { sub: String(payload.sub), email: String(payload.email), name: String(payload.name || ''), picture: String(payload.picture || '') };
 }
 
-// ---- Mobile OTP helpers (zero dependencies; Node https only) ----
-const OTP_TTL_MS = 10 * 60 * 1000;        // code valid 10 minutes
-const OTP_RESEND_MS = 60 * 1000;          // at most 1 SMS per minute per mobile
-const OTP_MAX_SENDS_PER_HOUR = 5;
-const OTP_MAX_ATTEMPTS = 5;
-const otpStore = new Map(); // mobile -> { codeHash, expiresAt, attempts, sends: [epoch ms], lastSentAt }
-
-function otpProvider() {
-  if (process.env.MSG91_API_KEY) return 'msg91';
-  if (process.env.TWILIO_SID && process.env.TWILIO_TOKEN && process.env.TWILIO_FROM) return 'twilio';
-  return null;
-}
+// ---- Mobile login: not available ----
+// Mobile/OTP login has been removed — login is Google-only. The OTP
+// endpoints below always answer 503. (The mobile number a guest types at
+// checkout is just the order contact number, not a login; it is validated
+// by normMobile, which stays.)
 function normMobile(m) {
   const d = String(m || '').replace(/\D/g, '').slice(-10);
   return /^[6-9]\d{9}$/.test(d) ? d : null;
-}
-function postForm(urlStr, headers, body) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(urlStr);
-    const req = https.request({
-      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
-      headers: Object.assign({ 'Content-Length': Buffer.byteLength(body) }, headers)
-    }, res => {
-      let data = '';
-      res.on('data', c => { data += c; });
-      res.on('end', () => resolve({ status: res.statusCode, body: data }));
-    });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
-}
-async function sendOtpSms(provider, mobile, code) {
-  if (provider === 'msg91') {
-    const params = new URLSearchParams({ authkey: process.env.MSG91_API_KEY, mobile: '91' + mobile, otp: code });
-    if (process.env.MSG91_TEMPLATE_ID) params.set('template_id', process.env.MSG91_TEMPLATE_ID);
-    const r = await postForm('https://control.msg91.com/api/v5/otp?' + params.toString(), {}, '');
-    return r.status >= 200 && r.status < 300;
-  }
-  // twilio
-  const auth = Buffer.from(process.env.TWILIO_SID + ':' + process.env.TWILIO_TOKEN).toString('base64');
-  const body = new URLSearchParams({
-    To: '+91' + mobile,
-    From: process.env.TWILIO_FROM,
-    Body: 'Your Tandoor Tales login code is ' + code + '. It expires in 10 minutes.'
-  }).toString();
-  const r = await postForm(
-    'https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(process.env.TWILIO_SID) + '/Messages.json',
-    { 'Authorization': 'Basic ' + auth, 'Content-Type': 'application/x-www-form-urlencoded' }, body);
-  return r.status === 201;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -550,26 +495,6 @@ const server = http.createServer(async (req, res) => {
       store.save();
       return sendJson(res, 200, { tableNo, token: link.token });
     }
-    // ---- Owner PIN login (fallback; kept alongside Google login) ----
-    // POST /api/auth/owner {key} -> {ok:true, token} on success. The PIN is
-    // compared timing-safe against OWNER_KEY; failed attempts are rate-limited
-    // (max 5 per 15 minutes per IP). Without OWNER_KEY configured this fails
-    // closed with 503 — owner access is never granted without a key.
-    // A PIN session binds to the tenant that claimed the legacy shop (or the
-    // legacy store itself while it is still unclaimed).
-    if (p === '/api/auth/owner' && method === 'POST') {
-      if (!ownerKeyConfigured()) return sendJson(res, 503, { error: 'owner login not configured' });
-      const ip = ownerClientIp(req);
-      if (failCount(ownerFails, ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
-      const b = await readBody(req);
-      if (!ownerKeyMatches(b.key)) {
-        recordFail(ownerFails, ip);
-        return sendJson(res, 401, { error: 'Wrong owner PIN.' });
-      }
-      ownerFails.delete(ip);
-      const token = issueOwnerSession(tenants.legacyClaimedBy, 'pin');
-      return sendJson(res, 200, { ok: true, token });
-    }
     if (p === '/api/auth/owner/check' && method === 'GET') {
       const sess = ownerSessionValid(req);
       if (!sess || sess.role !== 'owner') return sendJson(res, 401, { error: 'owner login required' });
@@ -681,66 +606,14 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: 'Google sign-in failed: ' + e.message });
       }
     }
-    // ---- Login: mobile OTP (real SMS providers only — never a fake/demo OTP) ----
-    // Provider selection (env vars; never committed):
-    //   MSG91_API_KEY (+ optional MSG91_TEMPLATE_ID)  -> MSG91 OTP API
-    //   TWILIO_SID + TWILIO_TOKEN + TWILIO_FROM       -> Twilio SMS API
-    // With no provider configured, send-otp answers 503 "OTP service not
-    // configured" and no code is ever generated or accepted.
+    // ---- Login config + disabled mobile login ----
+    // Login is Google-only. The old mobile/OTP endpoints are kept as stubs
+    // that always answer 503, so nothing can (re)activate them by accident.
     if (p === '/api/auth/config' && method === 'GET') {
-      const provider = otpProvider();
-      return sendJson(res, 200, {
-        googleConfigured: !!googleClientId(),
-        otpConfigured: !!provider,
-        otpProvider: provider
-      });
+      return sendJson(res, 200, { googleConfigured: !!googleClientId() });
     }
-    if (p === '/api/auth/send-otp' && method === 'POST') {
-      const b = await readBody(req);
-      const mobile = normMobile(b.mobile);
-      if (!mobile) return sendJson(res, 400, { error: 'Please enter a valid 10-digit Indian mobile number.' });
-      const provider = otpProvider();
-      if (!provider) return sendJson(res, 503, { error: 'OTP service not configured', code: 'OTP_NOT_CONFIGURED' });
-      const now = Date.now();
-      const rec = otpStore.get(mobile) || { sends: [] };
-      rec.sends = (rec.sends || []).filter(t => now - t < 60 * 60 * 1000);
-      if (rec.sends.length >= OTP_MAX_SENDS_PER_HOUR) return sendJson(res, 429, { error: 'Too many OTP requests. Please try again later.' });
-      if (rec.lastSentAt && now - rec.lastSentAt < OTP_RESEND_MS) return sendJson(res, 429, { error: 'Please wait a minute before requesting a new code.' });
-      const code = String(crypto.randomInt(100000, 1000000));
-      try {
-        const ok = await sendOtpSms(provider, mobile, code);
-        if (!ok) return sendJson(res, 502, { error: 'SMS provider failed. Please try again later.' });
-      } catch (e) {
-        return sendJson(res, 502, { error: 'SMS provider failed. Please try again later.' });
-      }
-      rec.codeHash = crypto.createHash('sha256').update(code).digest('hex');
-      rec.expiresAt = now + OTP_TTL_MS;
-      rec.attempts = 0;
-      rec.lastSentAt = now;
-      rec.sends.push(now);
-      otpStore.set(mobile, rec);
-      return sendJson(res, 200, { ok: true, mobile, expiresInSeconds: OTP_TTL_MS / 1000 });
-    }
-    if (p === '/api/auth/verify-otp' && method === 'POST') {
-      const b = await readBody(req);
-      const mobile = normMobile(b.mobile);
-      const code = String(b.otp || '').replace(/\D/g, '');
-      if (!mobile || code.length !== 6) return sendJson(res, 400, { error: 'Please enter the 6-digit code.' });
-      const rec = otpStore.get(mobile);
-      if (!rec || !rec.codeHash || Date.now() > rec.expiresAt) {
-        otpStore.delete(mobile);
-        return sendJson(res, 400, { error: 'OTP expired or not requested. Please request a new code.', code: 'OTP_EXPIRED' });
-      }
-      rec.attempts = (rec.attempts || 0) + 1;
-      if (rec.attempts > OTP_MAX_ATTEMPTS) {
-        otpStore.delete(mobile);
-        return sendJson(res, 429, { error: 'Too many wrong attempts. Please request a new code.' });
-      }
-      const hash = crypto.createHash('sha256').update(code).digest('hex');
-      const match = rec.codeHash.length === hash.length && crypto.timingSafeEqual(Buffer.from(rec.codeHash), Buffer.from(hash));
-      if (!match) return sendJson(res, 400, { error: 'Wrong code. Please try again.' });
-      otpStore.delete(mobile);
-      return sendJson(res, 200, { ok: true, mobile, verifiedAt: new Date().toISOString() });
+    if ((p === '/api/auth/send-otp' || p === '/api/auth/verify-otp') && method === 'POST') {
+      return sendJson(res, 503, { error: 'Mobile login is not available. Please sign in with Google.', code: 'OTP_NOT_AVAILABLE' });
     }
     if (p === '/api/order' && method === 'POST') {
       const b = await readBody(req);
