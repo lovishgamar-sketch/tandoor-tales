@@ -1,5 +1,16 @@
 // Tandoor Tales — standalone public ordering server (zero dependencies, Node built-ins only)
-// Serves the single-file frontend + JSON API. Data persists in data.json.
+// Serves the single-file frontend + JSON API.
+//
+// MULTI-TENANT: every Google account is one restaurant (tenant) with its own
+// completely separate store — its own menu, tables, table links, orders and
+// loyalty. Data lives in one file per tenant under DATA_DIR/users/<sub>.json,
+// plus a small tenants index (DATA_DIR/tenants.json). The old single global
+// data.json is kept only as the legacy store: on the FIRST Google login ever
+// it is migrated into that tenant's store (and marked claimed so no second
+// account can claim it). Customers need no login: a table QR link opens that
+// shop's menu. The owner PIN (OWNER_KEY) still works as a fallback and binds
+// to the tenant that claimed the legacy shop (or the legacy store itself
+// while it is still unclaimed).
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -8,7 +19,10 @@ const crypto = require('crypto');
 const https = require('https');
 
 const DIR = __dirname;
-const DATA_FILE = path.join(process.env.DATA_DIR || DIR, 'data.json');
+const DATA_DIR = process.env.DATA_DIR || DIR;
+const DATA_FILE = path.join(DATA_DIR, 'data.json'); // legacy global store
+const TENANTS_FILE = path.join(DATA_DIR, 'tenants.json');
+const USERS_DIR = path.join(DATA_DIR, 'users');
 const INDEX_FILE = path.join(DIR, 'index.html');
 const PUBLIC_URL_FILE = path.join(DIR, 'public-url.txt');
 const PORT = Number(process.env.PORT || 3000);
@@ -44,10 +58,141 @@ if (!Array.isArray(db.tableLinks) || db.tableLinks.length === 0) {
   saveDb();
 }
 
-// Flood guard: key "tableNo|mobile" -> array of epoch ms of recent orders
+// ---------- Multi-tenant stores ----------
+// tenants.json: { tenants: { [sub]: { sub, email, name, shopName, createdAt } },
+//                 legacyClaimedBy: <sub> | null }
+let tenants = { tenants: {}, legacyClaimedBy: null };
+function loadTenants() {
+  try {
+    const t = JSON.parse(fs.readFileSync(TENANTS_FILE, 'utf8'));
+    if (t && typeof t === 'object') {
+      tenants = { tenants: t.tenants || {}, legacyClaimedBy: t.legacyClaimedBy || null };
+    }
+  } catch (e) { /* first run: no tenants file yet */ }
+}
+function saveTenants() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = TENANTS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(tenants, null, 2));
+  fs.renameSync(tmp, TENANTS_FILE);
+}
+loadTenants();
+
+function tenantFile(sub) {
+  return path.join(USERS_DIR, String(sub).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) + '.json');
+}
+const tenantCache = new Map(); // sub -> store object (kept in memory, like the legacy db)
+function getTenant(sub) {
+  if (tenantCache.has(sub)) return tenantCache.get(sub);
+  const data = JSON.parse(fs.readFileSync(tenantFile(sub), 'utf8'));
+  tenantCache.set(sub, data);
+  return data;
+}
+function saveTenant(sub) {
+  const data = tenantCache.get(sub);
+  if (!data) return;
+  fs.mkdirSync(USERS_DIR, { recursive: true });
+  const f = tenantFile(sub);
+  const tmp = f + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, f);
+}
+function freshLinks(n) {
+  const links = [];
+  for (let t = 1; t <= n; t++) {
+    links.push({ tableNo: t, token: crypto.randomBytes(16).toString('hex'), active: true });
+  }
+  return links;
+}
+function newEmptyTenantStore(sub, email, shopName) {
+  return {
+    sub, email, shopName,
+    dishes: [],
+    settings: { shopName, gstPercent: 5, earnPerHundred: 10, redeemBlockPoints: 10, redeemBlockValue: 5, tableCount: 20 },
+    tableLinks: freshLinks(20),
+    orders: [], loyalty: {}, nextOrderNo: 1001, nextDishId: 1
+  };
+}
+function legacyHasShopData() {
+  return (db.dishes && db.dishes.length > 0) || (db.orders && db.orders.length > 0) || (db.tableLinks && db.tableLinks.length > 0);
+}
+// Find-or-create a tenant for a Google account. On the FIRST Google login
+// ever, the legacy shop data migrates into that tenant's store and the
+// legacy is marked claimed, so a second account can never claim it too.
+// A brand-new tenant starts empty (no dishes, default settings, 20 tables).
+function ensureTenant(sub, email, name) {
+  let rec = tenants.tenants[sub];
+  if (rec) return rec;
+  const shopName = (name || '').trim() || email;
+  rec = { sub, email, name: name || '', shopName, createdAt: new Date().toISOString() };
+  tenants.tenants[sub] = rec;
+  if (!tenants.legacyClaimedBy && legacyHasShopData()) {
+    const store = JSON.parse(JSON.stringify(db));
+    store.sub = sub;
+    store.email = email;
+    store.shopName = shopName;
+    store.settings = Object.assign({}, db.settings, { shopName });
+    tenantCache.set(sub, store);
+    saveTenant(sub);
+    tenants.legacyClaimedBy = sub;
+  } else {
+    const store = newEmptyTenantStore(sub, email, shopName);
+    tenantCache.set(sub, store);
+    saveTenant(sub);
+  }
+  saveTenants();
+  return rec;
+}
+// Resolve a table token across tenants. Tokens are globally unique 128-bit
+// random values, so a token belongs to exactly one store. Returns
+// { tableNo, sub } or null; sub is null for the unclaimed legacy store.
+function resolveTableToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  for (const sub of Object.keys(tenants.tenants)) {
+    let store;
+    try { store = getTenant(sub); } catch (e) { continue; }
+    const link = (store.tableLinks || []).find(l => l.token === token && l.active);
+    if (link) return { tableNo: link.tableNo, sub };
+  }
+  if (!tenants.legacyClaimedBy) {
+    const link = (db.tableLinks || []).find(l => l.token === token && l.active);
+    if (link) return { tableNo: link.tableNo, sub: null };
+  }
+  return null;
+}
+function storeForSub(sub) {
+  if (sub) return { data: getTenant(sub), save: () => saveTenant(sub) };
+  return { data: db, save: saveDb };
+}
+// Store for a session: Google sessions bind to their tenant; PIN sessions
+// bind to the tenant that claimed the legacy shop (or the legacy store
+// itself while it is still unclaimed).
+function storeForSession(sess) {
+  return storeForSub(sess ? sess.tenantSub : null);
+}
+function shopNameFor(sub) {
+  if (!sub) return 'Tandoor Tales';
+  const rec = tenants.tenants[sub];
+  if (rec && rec.shopName) return rec.shopName;
+  try {
+    const s = getTenant(sub);
+    return (s.settings && s.settings.shopName) || s.shopName || 'Tandoor Tales';
+  } catch (e) { return 'Tandoor Tales'; }
+}
+function publicSettings(s) {
+  s = s || {};
+  return {
+    gstPercent: s.gstPercent != null ? s.gstPercent : 5,
+    earnPerHundred: s.earnPerHundred != null ? s.earnPerHundred : 10,
+    redeemBlockPoints: s.redeemBlockPoints != null ? s.redeemBlockPoints : 10,
+    redeemBlockValue: s.redeemBlockValue != null ? s.redeemBlockValue : 5
+  };
+}
+
+// Flood guard: key "scope|tableNo|mobile" -> array of epoch ms of recent orders
 const orderAttempts = new Map();
-function floodCheck(tableNo, mobile) {
-  const key = tableNo + '|' + mobile;
+function floodCheck(scope, mobile) {
+  const key = scope + '|' + mobile;
   const now = Date.now();
   const arr = (orderAttempts.get(key) || []).filter(t => now - t < 5 * 60 * 1000);
   if (arr.length >= 5) return false;
@@ -89,22 +234,18 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
-function resolveToken(token) {
-  if (!token || typeof token !== 'string') return null;
-  const link = db.tableLinks.find(l => l.token === token && l.active);
-  return link ? link.tableNo : null;
-}
 
-// ---- Owner PIN auth (server-side) ----
-// The owner console is locked behind a 6-digit owner PIN (OWNER_KEY env var).
+// ---- Owner sessions (PIN + Google) ----
 // A successful login issues a random session token; only its SHA-256 hash is
-// kept in memory (30-day expiry). Without OWNER_KEY set, owner login is
-// refused outright (fail closed) — the console can never open without a key.
+// kept in memory (30-day expiry), together with the tenant it belongs to.
+// Every owner endpoint resolves its tenant from the session — never from
+// anything the client sends.
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OWNER_MAX_FAILS = 5;
 const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const ownerSessions = new Map(); // sha256(session token) -> expiresAt (epoch ms)
-const ownerFails = new Map();    // client IP -> [epoch ms of failed attempts]
+const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method }
+const ownerFails = new Map();    // client IP -> [epoch ms of failed PIN attempts]
+const googleFails = new Map();   // client IP -> [epoch ms of failed Google verifications]
 
 function ownerKeyConfigured() { return !!(process.env.OWNER_KEY || '').trim(); }
 function ownerClientIp(req) {
@@ -119,24 +260,110 @@ function ownerKeyMatches(submitted) {
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
+function issueOwnerSession(tenantSub, method) {
+  const token = crypto.randomBytes(32).toString('hex');
+  ownerSessions.set(crypto.createHash('sha256').update(token).digest('hex'),
+    { expiresAt: Date.now() + OWNER_SESSION_TTL_MS, tenantSub: tenantSub || null, method });
+  return token;
+}
 function ownerSessionValid(req) {
   const m = (req.headers.authorization || '').trim().match(/^Bearer\s+(.+)$/i);
-  if (!m) return false;
+  if (!m) return null;
   const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
-  const exp = ownerSessions.get(hash);
-  if (!exp) return false;
-  if (Date.now() > exp) { ownerSessions.delete(hash); return false; }
-  return true;
+  const sess = ownerSessions.get(hash);
+  if (!sess) return null;
+  if (Date.now() > sess.expiresAt) { ownerSessions.delete(hash); return null; }
+  return sess;
 }
 function requireOwner(req, res) {
-  if (!ownerSessionValid(req)) { sendJson(res, 401, { error: 'owner login required' }); return false; }
-  return true;
+  const sess = ownerSessionValid(req);
+  if (!sess) { sendJson(res, 401, { error: 'owner login required' }); return null; }
+  return sess;
 }
-function ownerFailCount(ip) {
+function failCount(map, ip) {
   const now = Date.now();
-  const arr = (ownerFails.get(ip) || []).filter(t => now - t < OWNER_FAIL_WINDOW_MS);
-  ownerFails.set(ip, arr);
+  const arr = (map.get(ip) || []).filter(t => now - t < OWNER_FAIL_WINDOW_MS);
+  map.set(ip, arr);
   return arr.length;
+}
+function recordFail(map, ip) {
+  map.set(ip, [...(map.get(ip) || []), Date.now()]);
+}
+
+// ---- Google ID-token verification (server-side, zero dependencies) ----
+// The ID token is an RS256 JWT. Its signature is checked against Google's
+// public keys (JWKS), and iss / aud / exp are validated. The Google Client
+// ID is a public identifier (not a secret): env var first, else config.js.
+function googleClientId() {
+  const env = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  if (env) return env;
+  try {
+    const src = fs.readFileSync(path.join(DIR, 'config.js'), 'utf8');
+    const m = src.match(/GOOGLE_CLIENT_ID:\s*'([^']*)'/);
+    if (m) return m[1].trim();
+  } catch (e) { /* no config file value */ }
+  return '';
+}
+const GOOGLE_JWKS_URL = process.env.GOOGLE_JWKS_URL || 'https://www.googleapis.com/oauth2/v3/certs';
+let jwksCache = { keys: new Map(), fetchedAt: 0 };
+function fetchJson(urlStr, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const lib = u.protocol === 'http:' ? http : https;
+    const req = lib.get({
+      hostname: u.hostname, port: u.port || (u.protocol === 'http:' ? 80 : 443),
+      path: u.pathname + u.search, timeout: timeoutMs || 5000
+    }, res => {
+      let data = '';
+      res.on('data', c => { data += c; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error('JWKS fetch failed (' + res.statusCode + ')'));
+        try { resolve(JSON.parse(data)); } catch (e) { reject(new Error('bad JWKS json')); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('JWKS fetch timed out')); });
+    req.on('error', reject);
+  });
+}
+function b64urlDecode(s) {
+  s = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  return Buffer.from(s, 'base64');
+}
+async function getJwk(kid) {
+  const now = Date.now();
+  if (jwksCache.keys.has(kid) && now - jwksCache.fetchedAt < 60 * 60 * 1000) return jwksCache.keys.get(kid);
+  const jwks = await fetchJson(GOOGLE_JWKS_URL, 5000);
+  jwksCache = { keys: new Map(), fetchedAt: now };
+  for (const k of (jwks.keys || [])) if (k.kid) jwksCache.keys.set(k.kid, k);
+  if (!jwksCache.keys.has(kid)) throw new Error('Unknown signing key');
+  return jwksCache.keys.get(kid);
+}
+// Returns { sub, email, name, picture } or throws. Also used by the
+// customer Google login (which verifies identity but issues no session).
+async function verifyGoogleIdToken(idToken) {
+  const cid = googleClientId();
+  if (!cid) throw new Error('Google login not configured');
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) throw new Error('Invalid ID token');
+  let header, payload;
+  try {
+    header = JSON.parse(b64urlDecode(parts[0]).toString('utf8'));
+    payload = JSON.parse(b64urlDecode(parts[1]).toString('utf8'));
+  } catch (e) { throw new Error('Invalid ID token'); }
+  if (header.alg !== 'RS256') throw new Error('Unexpected token algorithm');
+  if (!header.kid) throw new Error('Token has no key id');
+  const jwk = await getJwk(header.kid);
+  const keyObj = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  const sigOk = crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), keyObj, b64urlDecode(parts[2]));
+  if (!sigOk) throw new Error('Invalid token signature');
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') throw new Error('Invalid token issuer');
+  if (payload.aud !== cid) throw new Error('Token was not issued for this app');
+  if (typeof payload.exp !== 'number' || payload.exp <= now - 60) throw new Error('Token expired');
+  if (typeof payload.iat === 'number' && payload.iat > now + 60) throw new Error('Token issued in the future');
+  if (!payload.sub || !payload.email) throw new Error('Token is missing identity');
+  return { sub: String(payload.sub), email: String(payload.email), name: String(payload.name || ''), picture: String(payload.picture || '') };
 }
 
 // ---- Mobile OTP helpers (zero dependencies; Node https only) ----
@@ -211,7 +438,7 @@ const server = http.createServer(async (req, res) => {
       '/menu.json': 'application/json; charset=utf-8'
     };
     if (p === '/config.js') {
-      // Prefer the GOOGLE_CLIENT_ID env var (set on Render) over the file.
+      // Prefer the GOOGLE_CLIENT_ID env var over the file.
       const cid = (process.env.GOOGLE_CLIENT_ID || '').trim();
       if (cid) {
         return sendText(res, 200, 'window.APP_CONFIG = { GOOGLE_CLIENT_ID: ' + JSON.stringify(cid) + ' };\n', 'application/javascript; charset=utf-8');
@@ -238,77 +465,149 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/config' && method === 'GET') {
       return sendJson(res, 200, { baseUrl: publicBase(req) });
     }
+    // Menu: a valid owner session returns that tenant's menu; otherwise a
+    // valid table token (?token=) returns that shop's menu. One shop's menu
+    // can never be read through another shop's context.
     if (p === '/api/menu' && method === 'GET') {
-      return sendJson(res, 200, { dishes: db.dishes });
+      const sess = ownerSessionValid(req);
+      if (sess) {
+        const store = storeForSession(sess);
+        return sendJson(res, 200, { dishes: store.data.dishes, shopName: shopNameFor(sess.tenantSub), settings: publicSettings(store.data.settings) });
+      }
+      const found = resolveTableToken(url.searchParams.get('token'));
+      if (!found) return sendJson(res, 400, { error: 'A valid table link is required to view the menu.' });
+      const store = storeForSub(found.sub);
+      return sendJson(res, 200, { dishes: store.data.dishes, shopName: shopNameFor(found.sub), settings: publicSettings(store.data.settings) });
     }
     if (p === '/api/settings' && method === 'GET') {
-      if (!requireOwner(req, res)) return;
-      return sendJson(res, 200, db.settings);
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      return sendJson(res, 200, store.data.settings);
     }
     if (p === '/api/settings' && method === 'POST') {
-      if (!requireOwner(req, res)) return;
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
       const b = await readBody(req);
-      if (b.gstPercent != null) db.settings.gstPercent = Math.max(0, Math.min(28, Number(b.gstPercent) || 0));
-      if (b.earnPerHundred != null) db.settings.earnPerHundred = Math.max(0, Number(b.earnPerHundred) || 0);
-      if (b.redeemBlockPoints != null) db.settings.redeemBlockPoints = Math.max(1, Number(b.redeemBlockPoints) || 10);
-      if (b.redeemBlockValue != null) db.settings.redeemBlockValue = Math.max(0, Number(b.redeemBlockValue) || 0);
+      if (b.shopName != null && String(b.shopName).trim()) {
+        const name = String(b.shopName).trim().slice(0, 80);
+        tdb.settings.shopName = name;
+        if (sess.tenantSub && tenants.tenants[sess.tenantSub]) {
+          tenants.tenants[sess.tenantSub].shopName = name;
+          saveTenants();
+        }
+      }
+      if (b.gstPercent != null) tdb.settings.gstPercent = Math.max(0, Math.min(28, Number(b.gstPercent) || 0));
+      if (b.earnPerHundred != null) tdb.settings.earnPerHundred = Math.max(0, Number(b.earnPerHundred) || 0);
+      if (b.redeemBlockPoints != null) tdb.settings.redeemBlockPoints = Math.max(1, Number(b.redeemBlockPoints) || 10);
+      if (b.redeemBlockValue != null) tdb.settings.redeemBlockValue = Math.max(0, Number(b.redeemBlockValue) || 0);
       if (b.tableCount != null) {
         const n = Math.max(1, Math.min(100, Number(b.tableCount) || 20));
-        db.settings.tableCount = n;
+        tdb.settings.tableCount = n;
         // ensure a link exists for every table up to n
         for (let t = 1; t <= n; t++) {
-          if (!db.tableLinks.find(l => l.tableNo === t)) {
-            db.tableLinks.push({ tableNo: t, token: crypto.randomBytes(16).toString('hex'), active: true });
+          if (!tdb.tableLinks.find(l => l.tableNo === t)) {
+            tdb.tableLinks.push({ tableNo: t, token: crypto.randomBytes(16).toString('hex'), active: true });
           }
         }
       }
-      saveDb();
-      return sendJson(res, 200, db.settings);
+      store.save();
+      return sendJson(res, 200, tdb.settings);
     }
     if (p === '/api/resolve' && method === 'GET') {
-      const tableNo = resolveToken(url.searchParams.get('token'));
-      return sendJson(res, 200, { tableNo });
+      const found = resolveTableToken(url.searchParams.get('token'));
+      return sendJson(res, 200, found ? { tableNo: found.tableNo, shopName: shopNameFor(found.sub) } : { tableNo: null });
     }
     if (p === '/api/table-links' && method === 'GET') {
-      if (!requireOwner(req, res)) return;
-      return sendJson(res, 200, { links: db.tableLinks });
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      return sendJson(res, 200, { links: store.data.tableLinks });
     }
     const regen = p.match(/^\/api\/table-links\/(\d+)\/regenerate$/);
     if (regen && method === 'POST') {
-      if (!requireOwner(req, res)) return;
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
       const tableNo = Number(regen[1]);
-      const link = db.tableLinks.find(l => l.tableNo === tableNo);
+      const link = tdb.tableLinks.find(l => l.tableNo === tableNo);
       if (!link) return sendJson(res, 404, { error: 'table not found' });
       link.token = crypto.randomBytes(16).toString('hex');
       link.active = true;
-      saveDb();
+      store.save();
       return sendJson(res, 200, { tableNo, token: link.token });
     }
-    // ---- Owner PIN login ----
+    // ---- Owner PIN login (fallback; kept alongside Google login) ----
     // POST /api/auth/owner {key} -> {ok:true, token} on success. The PIN is
     // compared timing-safe against OWNER_KEY; failed attempts are rate-limited
     // (max 5 per 15 minutes per IP). Without OWNER_KEY configured this fails
     // closed with 503 — owner access is never granted without a key.
+    // A PIN session binds to the tenant that claimed the legacy shop (or the
+    // legacy store itself while it is still unclaimed).
     if (p === '/api/auth/owner' && method === 'POST') {
       if (!ownerKeyConfigured()) return sendJson(res, 503, { error: 'owner login not configured' });
       const ip = ownerClientIp(req);
-      if (ownerFailCount(ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
+      if (failCount(ownerFails, ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
       const b = await readBody(req);
       if (!ownerKeyMatches(b.key)) {
-        ownerFails.set(ip, [...(ownerFails.get(ip) || []), Date.now()]);
+        recordFail(ownerFails, ip);
         return sendJson(res, 401, { error: 'Wrong owner PIN.' });
       }
       ownerFails.delete(ip);
-      const token = crypto.randomBytes(32).toString('hex');
-      ownerSessions.set(crypto.createHash('sha256').update(token).digest('hex'), Date.now() + OWNER_SESSION_TTL_MS);
+      const token = issueOwnerSession(tenants.legacyClaimedBy, 'pin');
       return sendJson(res, 200, { ok: true, token });
     }
     if (p === '/api/auth/owner/check' && method === 'GET') {
-      if (!ownerSessionValid(req)) return sendJson(res, 401, { error: 'owner login required' });
-      return sendJson(res, 200, { ok: true });
+      const sess = ownerSessionValid(req);
+      if (!sess) return sendJson(res, 401, { error: 'owner login required' });
+      const sub = sess.tenantSub;
+      const rec = sub ? tenants.tenants[sub] : null;
+      return sendJson(res, 200, {
+        ok: true,
+        method: sess.method,
+        tenant: { shopName: shopNameFor(sub), email: rec ? rec.email : '' }
+      });
+    }
+    // ---- Google login (owner) ----
+    // POST /api/auth/google {idToken} -> {ok:true, token, tenant}. The ID
+    // token is verified server-side against Google's JWKS (RS256, iss, aud,
+    // exp). On success the tenant is found-or-created (first login ever
+    // migrates the legacy shop into that tenant) and a session token is
+    // issued exactly like the PIN login. Without a Google Client ID this
+    // fails closed with 503.
+    if (p === '/api/auth/google' && method === 'POST') {
+      if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
+      const ip = ownerClientIp(req);
+      if (failCount(googleFails, ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
+      const b = await readBody(req);
+      let claims;
+      try {
+        claims = await verifyGoogleIdToken(b.idToken);
+      } catch (e) {
+        recordFail(googleFails, ip);
+        return sendJson(res, 401, { error: 'Google sign-in failed: ' + e.message });
+      }
+      googleFails.delete(ip);
+      const rec = ensureTenant(claims.sub, claims.email, claims.name);
+      const token = issueOwnerSession(claims.sub, 'google');
+      return sendJson(res, 200, { ok: true, token, tenant: { shopName: rec.shopName, email: rec.email, name: rec.name } });
+    }
+    // ---- Google login (customer identity only) ----
+    // POST /api/auth/customer/google {idToken} verifies the token
+    // server-side and returns the verified identity. It issues NO session
+    // token and creates NO tenant — a customer login must never grant
+    // owner access or spawn a shop.
+    if (p === '/api/auth/customer/google' && method === 'POST') {
+      if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
+      const b = await readBody(req);
+      try {
+        const claims = await verifyGoogleIdToken(b.idToken);
+        return sendJson(res, 200, { ok: true, email: claims.email, name: claims.name, picture: claims.picture });
+      } catch (e) {
+        return sendJson(res, 401, { error: 'Google sign-in failed: ' + e.message });
+      }
     }
     // ---- Login: mobile OTP (real SMS providers only — never a fake/demo OTP) ----
-    // Provider selection (env vars, set on Render dashboard; never committed):
+    // Provider selection (env vars; never committed):
     //   MSG91_API_KEY (+ optional MSG91_TEMPLATE_ID)  -> MSG91 OTP API
     //   TWILIO_SID + TWILIO_TOKEN + TWILIO_FROM       -> Twilio SMS API
     // With no provider configured, send-otp answers 503 "OTP service not
@@ -316,7 +615,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/auth/config' && method === 'GET') {
       const provider = otpProvider();
       return sendJson(res, 200, {
-        googleConfigured: !!(process.env.GOOGLE_CLIENT_ID || '').trim(),
+        googleConfigured: !!googleClientId(),
         otpConfigured: !!provider,
         otpProvider: provider
       });
@@ -370,78 +669,92 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/order' && method === 'POST') {
       const b = await readBody(req);
-      const tableNo = resolveToken(b.token);
-      if (!tableNo) return sendJson(res, 400, { error: 'Invalid or expired table link. Please scan the QR on your table again.' });
+      const found = resolveTableToken(b.token);
+      if (!found) return sendJson(res, 400, { error: 'Invalid or expired table link. Please scan the QR on your table again.' });
+      const tableNo = found.tableNo;
+      const store = storeForSub(found.sub);
+      const tdb = store.data;
       const mobile = String(b.mobile || '').replace(/\D/g, '').slice(-10);
       if (mobile.length < 10) return sendJson(res, 400, { error: 'Please enter a valid 10-digit mobile number.' });
       if (!Array.isArray(b.items) || b.items.length === 0) return sendJson(res, 400, { error: 'Your cart is empty.' });
-      if (!floodCheck(tableNo, mobile)) return sendJson(res, 429, { error: 'Too many orders from this table. Please wait a few minutes and try again.' });
+      if (!floodCheck((found.sub || 'legacy') + ':' + tableNo, mobile)) return sendJson(res, 429, { error: 'Too many orders from this table. Please wait a few minutes and try again.' });
       // Re-validate every item server-side; never trust client prices.
       const lines = [];
       let subtotal = 0;
       for (const it of b.items) {
-        const dish = db.dishes.find(d => d.id === Number(it.id));
+        const dish = tdb.dishes.find(d => d.id === Number(it.id));
         if (!dish) return sendJson(res, 400, { error: 'Unknown dish in order.' });
         if (!dish.available) return sendJson(res, 400, { error: dish.name + ' is not available right now.' });
         const qty = Math.max(1, Math.min(20, Number(it.qty) || 1));
         lines.push({ id: dish.id, name: dish.name, price: dish.price, qty });
         subtotal += dish.price * qty;
       }
-      const gst = Math.round(subtotal * db.settings.gstPercent / 100);
+      const gst = Math.round(subtotal * tdb.settings.gstPercent / 100);
       const total = subtotal + gst;
-      const points = Math.floor(subtotal / 100) * db.settings.earnPerHundred;
-      const orderNo = db.nextOrderNo++;
+      const points = Math.floor(subtotal / 100) * tdb.settings.earnPerHundred;
+      const orderNo = tdb.nextOrderNo++;
       const order = {
         orderNo, tableNo, mobile,
         items: lines, subtotal, gst, total, points,
         status: 'new', createdAt: new Date().toISOString()
       };
-      db.orders.unshift(order);
-      db.loyalty[mobile] = (db.loyalty[mobile] || 0) + points;
-      saveDb();
-      return sendJson(res, 200, { order, loyaltyBalance: db.loyalty[mobile] });
+      tdb.orders.unshift(order);
+      tdb.loyalty[mobile] = (tdb.loyalty[mobile] || 0) + points;
+      store.save();
+      return sendJson(res, 200, { order, loyaltyBalance: tdb.loyalty[mobile] });
     }
     if (p === '/api/orders' && method === 'GET') {
-      if (!requireOwner(req, res)) return;
-      return sendJson(res, 200, { orders: db.orders });
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      return sendJson(res, 200, { orders: store.data.orders });
     }
     const statusMatch = p.match(/^\/api\/orders\/(\d+)\/status$/);
     if (statusMatch && method === 'POST') {
-      if (!requireOwner(req, res)) return;
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
       const b = await readBody(req);
-      const order = db.orders.find(o => o.orderNo === Number(statusMatch[1]));
+      const order = tdb.orders.find(o => o.orderNo === Number(statusMatch[1]));
       if (!order) return sendJson(res, 404, { error: 'order not found' });
       if (!['new', 'served', 'cancelled'].includes(b.status)) return sendJson(res, 400, { error: 'bad status' });
       order.status = b.status;
-      saveDb();
+      store.save();
       return sendJson(res, 200, { order });
     }
     if (p === '/api/loyalty' && method === 'GET') {
+      // Loyalty is per-shop: the table token picks the tenant.
+      const found = resolveTableToken(url.searchParams.get('token'));
+      if (!found) return sendJson(res, 400, { error: 'A valid table link is required.' });
+      const store = storeForSub(found.sub);
       const mobile = String(url.searchParams.get('mobile') || '').replace(/\D/g, '').slice(-10);
-      return sendJson(res, 200, { mobile, points: db.loyalty[mobile] || 0 });
+      return sendJson(res, 200, { mobile, points: store.data.loyalty[mobile] || 0 });
     }
     if (p === '/api/dishes' && method === 'POST') {
-      if (!requireOwner(req, res)) return;
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
       const b = await readBody(req);
       const name = String(b.name || '').trim();
       const price = Number(b.price);
       if (!name || !(price > 0)) return sendJson(res, 400, { error: 'Dish name and a valid price are required.' });
       const dish = {
-        id: db.nextDishId++, name, price: Math.round(price),
+        id: tdb.nextDishId++, name, price: Math.round(price),
         category: String(b.category || 'Starters').trim() || 'Starters',
         description: String(b.description || '').trim(),
         emoji: String(b.emoji || '🍽️').trim() || '🍽️',
         veg: !!b.veg, available: true
       };
-      db.dishes.push(dish);
-      saveDb();
+      tdb.dishes.push(dish);
+      store.save();
       return sendJson(res, 200, { dish });
     }
     const dishMatch = p.match(/^\/api\/dishes\/(\d+)$/);
     if (dishMatch && method === 'PATCH') {
-      if (!requireOwner(req, res)) return;
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
       const b = await readBody(req);
-      const dish = db.dishes.find(d => d.id === Number(dishMatch[1]));
+      const dish = tdb.dishes.find(d => d.id === Number(dishMatch[1]));
       if (!dish) return sendJson(res, 404, { error: 'dish not found' });
       if (b.name != null && String(b.name).trim()) dish.name = String(b.name).trim();
       if (b.price != null && Number(b.price) > 0) dish.price = Math.round(Number(b.price));
@@ -450,15 +763,17 @@ const server = http.createServer(async (req, res) => {
       if (b.emoji != null) dish.emoji = String(b.emoji).trim() || dish.emoji;
       if (b.veg != null) dish.veg = !!b.veg;
       if (b.available != null) dish.available = !!b.available;
-      saveDb();
+      store.save();
       return sendJson(res, 200, { dish });
     }
     if (dishMatch && method === 'DELETE') {
-      if (!requireOwner(req, res)) return;
-      const idx = db.dishes.findIndex(d => d.id === Number(dishMatch[1]));
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
+      const idx = tdb.dishes.findIndex(d => d.id === Number(dishMatch[1]));
       if (idx < 0) return sendJson(res, 404, { error: 'dish not found' });
-      const removed = db.dishes.splice(idx, 1)[0];
-      saveDb();
+      const removed = tdb.dishes.splice(idx, 1)[0];
+      store.save();
       return sendJson(res, 200, { removed });
     }
 

@@ -328,6 +328,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
 
 let MENU = [], SETTINGS = { gstPercent: 5, earnPerHundred: 10, redeemBlockPoints: 10, redeemBlockValue: 5, tableCount: 20 };
+let SHOP_NAME = 'Tandoor Tales'; // this shop's name (from its own menu); the platform stays "Tandoor Tales"
+let TENANT = null; // { shopName, email } of the logged-in owner, from /api/auth/owner/check
+let LIVE_API = false; // true once /api/config answers (live server); false on static hosting
 let STATIC_MODE = false; // true on static hosting (e.g. GitHub Pages): menu from menu.json, ordering disabled
 let BASE_URL = location.origin, TOKEN = null, TABLE_NO = null;
 let CART = new Map(), ORDERS = [], LINKS = [], LAST_ORDER = null, LOYALTY = 0;
@@ -346,6 +349,7 @@ try { OWNER_TOKEN = localStorage.getItem('tt_owner_token') || null; } catch (e) 
 function ownerAuthHeaders() { return OWNER_TOKEN ? { 'Authorization': 'Bearer ' + OWNER_TOKEN } : {}; }
 function ownerLogout() {
   OWNER_TOKEN = null;
+  TENANT = null;
   try { localStorage.removeItem('tt_owner_token'); } catch (e) {}
 }
 
@@ -356,15 +360,35 @@ async function api(path, opts) {
   if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
   return j;
 }
-async function loadConfig() { try { const c = await api('/api/config'); if (c.baseUrl) BASE_URL = c.baseUrl.replace(/\/$/, ''); } catch (e) {} }
+async function loadConfig() { try { const c = await api('/api/config'); if (c.baseUrl) BASE_URL = c.baseUrl.replace(/\/$/, ''); LIVE_API = true; } catch (e) {} }
 async function loadMenu() {
-  try { const j = await api('/api/menu'); MENU = j.dishes || []; return; } catch (e) {}
-  // Static-hosting fallback (GitHub Pages has no /api): bundled menu.json.
+  if (!LIVE_API) {
+    // Static hosting (GitHub Pages has no /api): bundled menu.json.
+    try {
+      const r = await fetch('menu.json');
+      const j = await r.json();
+      if (Array.isArray(j.dishes) && j.dishes.length) { MENU = j.dishes; STATIC_MODE = true; }
+    } catch (e) {}
+    return;
+  }
+  // Live server: the menu needs either a table token (customer) or an
+  // owner session (owner console) — one shop's menu is never served in
+  // another shop's context. With neither yet, there is nothing to load.
+  if (!TOKEN && !OWNER_TOKEN) return;
   try {
-    const r = await fetch('menu.json');
-    const j = await r.json();
-    if (Array.isArray(j.dishes) && j.dishes.length) { MENU = j.dishes; STATIC_MODE = true; }
-  } catch (e) {}
+    const q = TOKEN ? ('?token=' + encodeURIComponent(TOKEN)) : '';
+    const j = await api('/api/menu' + q);
+    MENU = j.dishes || [];
+    if (j.shopName) SHOP_NAME = j.shopName;
+    if (j.settings) {
+      SETTINGS = Object.assign({}, SETTINGS, {
+        gstPercent: j.settings.gstPercent != null ? j.settings.gstPercent : SETTINGS.gstPercent,
+        earnPerHundred: j.settings.earnPerHundred != null ? j.settings.earnPerHundred : SETTINGS.earnPerHundred,
+        redeemBlockPoints: j.settings.redeemBlockPoints != null ? j.settings.redeemBlockPoints : SETTINGS.redeemBlockPoints,
+        redeemBlockValue: j.settings.redeemBlockValue != null ? j.settings.redeemBlockValue : SETTINGS.redeemBlockValue
+      });
+    }
+  } catch (e) { /* no token/session yet, or server unreachable — poll retries */ }
 }
 async function loadSettings() { try { SETTINGS = await api('/api/settings'); } catch (e) {} }
 async function loadOrders() { try { const j = await api('/api/orders'); ORDERS = j.orders || []; } catch (e) {} }
@@ -412,8 +436,8 @@ function logout() {
   if (!$('#view-customer').classList.contains('hidden')) renderCustomer();
 }
 async function loadLoyalty() {
-  if (!IDENTITY || !IDENTITY.mobile) return;
-  try { const j = await api('/api/loyalty?mobile=' + encodeURIComponent(IDENTITY.mobile)); LOYALTY = j.points || 0; } catch (e) {}
+  if (!IDENTITY || !IDENTITY.mobile || !TOKEN) return;
+  try { const j = await api('/api/loyalty?mobile=' + encodeURIComponent(IDENTITY.mobile) + '&token=' + encodeURIComponent(TOKEN)); LOYALTY = j.points || 0; } catch (e) {}
   renderAuth();
 }
 function openLogin() {
@@ -430,20 +454,19 @@ function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidd
 /* Google sign-in (Google Identity Services). The Client ID comes from
    window.APP_CONFIG.GOOGLE_CLIENT_ID (config.js). If it is empty, the button
    stays disabled with an honest "setup pending" note — login is never faked.
-   NOTE: the ID token is decoded client-side for the display name/email;
-   a production setup should verify it server-side against Google's JWKS. */
+   The ID token is verified SERVER-side (/api/auth/customer/google): the
+   customer login returns only a verified identity — no session token and
+   no tenant — so it can never open the owner console. */
 function googleClientId() { return (window.APP_CONFIG && window.APP_CONFIG.GOOGLE_CLIENT_ID) || ''; }
-function decodeJwt(token) {
+async function handleGoogleCredential(resp) {
+  const msg = $('#googleMsg');
   try {
-    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(atob(payload));
-  } catch (e) { return null; }
-}
-function handleGoogleCredential(resp) {
-  const data = decodeJwt(resp && resp.credential);
-  if (!data || !data.email) { $('#googleMsg').innerHTML = '<div class="err">Google sign-in failed. Please try again.</div>'; return; }
-  setIdentity({ method: 'google', name: data.name || data.email, email: data.email, picture: data.picture || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
-  closeLogin();
+    const j = await api('/api/auth/customer/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential }) });
+    setIdentity({ method: 'google', name: j.name || j.email, email: j.email, picture: j.picture || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
+    closeLogin();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Google sign-in failed. Please try again.') + '</div>';
+  }
 }
 function renderGoogleButton() {
   const box = $('#googleBtn'), msg = $('#googleMsg');
@@ -546,6 +569,8 @@ async function route() {
       const r = await api('/api/resolve?token=' + encodeURIComponent(TOKEN));
       if (r.tableNo) {
         TABLE_NO = r.tableNo;
+        if (r.shopName) SHOP_NAME = r.shopName;
+        await loadMenu();
         setTopRight('<span class="badge-lock">🔒 Table ' + TABLE_NO + '</span>');
         show('view-customer');
         renderCustomer();
@@ -621,6 +646,7 @@ function renderCustomer() {
     const o = LAST_ORDER;
     el.innerHTML = '<div class="card ticket">' +
       '<div style="font-size:44px">✅</div><h2>Order placed!</h2>' +
+      '<p class="muted" style="margin:0">' + esc(SHOP_NAME) + '</p>' +
       '<div class="muted">Order number</div><div class="ordno">#' + o.orderNo + '</div>' +
       '<p><span class="badge-lock">🔒 Table ' + o.tableNo + '</span></p>' +
       o.items.map(i => '<div class="row" style="justify-content:space-between"><span>' + esc(i.name) + ' × ' + i.qty + '</span><b>' + inr(i.price * i.qty) + '</b></div>').join('') +
@@ -636,7 +662,7 @@ function renderCustomer() {
   const byCat = {};
   for (const d of list) { (byCat[d.category] = byCat[d.category] || []).push(d); }
   const t = cartTotals();
-  let html = '<div class="card"><h2 style="margin:0 0 4px">Tandoor Tales — Menu</h2>' +
+  let html = '<div class="card"><h2 style="margin:0 0 4px">' + esc(SHOP_NAME) + ' — Menu</h2>' +
     '<p class="muted" style="margin:0">' + (STATIC_MODE ? 'Menu preview — live ordering and login need the full server link. Use the restaurant’s table QR link to place an order.' : 'Table ' + TABLE_NO + ' · Prices include GST at checkout · Live menu — updates automatically') + '</p>' +
     ((isIOS && notStandalone) ? '<p class="muted" style="margin:6px 0 0">📲 On iPhone: tap Share → “Add to Home Screen” to install this menu as an app.</p>' : '') +
     '<div class="row wrap" style="margin-top:10px"><input id="q" type="search" placeholder="Search dishes…" value="' + esc(searchQ) + '" style="flex:1;min-width:180px">' +
@@ -696,10 +722,10 @@ async function placeOrder() {
 async function renderOwner() {
   const el = $('#view-owner');
   // Gate: the owner console opens only with a valid owner session. Without
-  // one, only the PIN login screen is shown — never the console itself.
+  // one, only the login screen is shown — never the console itself.
   let ok = false;
   if (OWNER_TOKEN) {
-    try { await api('/api/auth/owner/check'); ok = true; } catch (e) { ok = false; }
+    try { const c = await api('/api/auth/owner/check'); ok = true; TENANT = c.tenant || null; } catch (e) { ok = false; }
   }
   if (!ok) { ownerLogout(); renderOwnerLogin(); return; }
   // Load the owner data with the session token, then render the console.
@@ -707,8 +733,9 @@ async function renderOwner() {
     await loadMenu(); await loadSettings(); await loadOrders(); await loadLinks();
   } catch (e) { ownerLogout(); renderOwnerLogin('Could not load the owner console. Please log in again.'); return; }
   const tabs = [['menu', 'Menu'], ['orders', 'Orders'], ['settings', 'Settings'], ['qr', 'Table QR codes']];
-  let html = '<div class="card"><h2 style="margin:0 0 4px">Owner app</h2>' +
-    '<p class="muted" style="margin:0">Changes here update the customer website live within seconds. <a href="#">View customer menu →</a></p></div>' +
+  let html = '<div class="card"><h2 style="margin:0 0 4px">' + esc(TENANT && TENANT.shopName ? TENANT.shopName : 'Owner app') + '</h2>' +
+    '<p class="muted" style="margin:0">' + (TENANT && TENANT.email ? esc(TENANT.email) + ' · ' : '') + 'Changes here update the customer website live within seconds. <a href="#">View customer menu →</a></p>' +
+    '<div style="margin-top:8px"><button class="btn ghost small" onclick="ownerLogout();renderOwner()">Logout</button></div></div>' +
     '<div class="tabs">' + tabs.map(t => '<button class="tab' + (ownerTab === t[0] ? ' active' : '') + '" onclick="ownerTab=\'' + t[0] + '\';renderOwner()">' + t[1] + (t[0] === 'orders' ? ' (' + ORDERS.filter(o => o.status === 'new').length + ' new)' : '') + '</button>').join('') + '</div>' +
     '<div id="ownerBody"></div>';
   el.innerHTML = html;
@@ -718,16 +745,65 @@ function renderOwnerLogin(msg) {
   const el = $('#view-owner');
   el.innerHTML = '<div class="card" style="max-width:420px;margin:40px auto;text-align:center">' +
     '<div style="font-size:44px">🔒</div><h2 style="margin:8px 0 4px">Owner login</h2>' +
-    '<p class="muted">Enter your 6-digit owner PIN to open the owner console.</p>' +
+    '<p class="muted">Sign in with Google to open your shop — each Google account gets its own separate shop (its own menu, tables and orders).</p>' +
     (msg ? '<div class="err">' + esc(msg) + '</div>' : '') +
+    '<div id="ownerGoogleBtn" style="margin:12px 0"></div><div id="ownerGoogleMsg"></div>' +
+    '<p class="muted" style="margin:12px 0">— or —</p>' +
+    '<p class="muted">Enter your 6-digit owner PIN to open the owner console.</p>' +
     '<div id="ownerLoginMsg"></div>' +
     '<input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit PIN" autocomplete="off" style="text-align:center;font-size:20px;letter-spacing:8px">' +
-    '<div style="margin-top:12px"><button class="btn" style="width:100%" onclick="ownerLogin()">Log in</button></div>' +
+    '<div style="margin-top:12px"><button class="btn" style="width:100%" onclick="ownerLogin()">Log in with PIN</button></div>' +
     '<p class="muted" style="margin-top:12px"><a href="#">← Back to customer menu</a></p></div>';
+  renderOwnerGoogleButton();
   const pin = $('#ownerPin');
   if (pin) {
     pin.focus();
     pin.addEventListener('keydown', e => { if (e.key === 'Enter') ownerLogin(); });
+  }
+}
+/* Owner Google sign-in: the ID token is verified server-side
+   (/api/auth/google), which finds-or-creates this Google account's own
+   shop and returns a session token. The PIN below stays as a fallback. */
+function renderOwnerGoogleButton() {
+  const box = $('#ownerGoogleBtn'), msg = $('#ownerGoogleMsg');
+  if (!box || !msg) return;
+  const cid = googleClientId();
+  if (!cid) {
+    box.innerHTML = '<button class="btn ghost" disabled style="width:100%">Continue with Google</button>';
+    msg.innerHTML = '<p class="muted">Google login setup pending — add the Google OAuth Client ID to enable it. You can still log in with the owner PIN below.</p>';
+    return;
+  }
+  if (!(window.google && google.accounts && google.accounts.id)) {
+    msg.innerHTML = '<p class="muted">Loading Google sign-in…</p>';
+    let tries = 0;
+    const iv = setInterval(() => {
+      tries++;
+      if (window.google && google.accounts && google.accounts.id) { clearInterval(iv); renderOwnerGoogleButton(); }
+      else if (tries > 10) { clearInterval(iv); msg.innerHTML = '<div class="err">Could not load Google sign-in. Check your connection and try again.</div>'; }
+    }, 500);
+    return;
+  }
+  msg.innerHTML = '';
+  box.innerHTML = '';
+  try {
+    google.accounts.id.initialize({ client_id: cid, callback: handleOwnerGoogleCredential, auto_select: false });
+    google.accounts.id.renderButton(box, { theme: 'outline', size: 'large', width: 320, text: 'continue_with' });
+  } catch (e) {
+    msg.innerHTML = '<div class="err">Could not start Google sign-in. Please try again later.</div>';
+  }
+}
+async function handleOwnerGoogleCredential(resp) {
+  const msg = $('#ownerGoogleMsg');
+  if (msg) msg.innerHTML = '<p class="muted">Signing in…</p>';
+  try {
+    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential }) });
+    OWNER_TOKEN = j.token;
+    try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
+    TENANT = j.tenant || null;
+    if (TENANT) setIdentity({ method: 'google', name: TENANT.name || TENANT.email, email: TENANT.email, picture: '', mobile: '' });
+    renderOwner();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Google sign-in failed. Please try again.') + '</div>';
   }
 }
 async function ownerLogin() {
@@ -782,6 +858,7 @@ function renderOwnerTab() {
     body.innerHTML = html;
   } else if (ownerTab === 'settings') {
     body.innerHTML = '<div class="card"><h3 style="margin-top:0">Settings</h3>' +
+      '<label>Shop name (shown on your menu)</label><input id="s-shop" value="' + esc(SETTINGS.shopName || '') + '">' +
       '<label>GST %</label><input id="s-gst" type="number" value="' + SETTINGS.gstPercent + '">' +
       '<label>Loyalty points earned per ₹100 spent</label><input id="s-earn" type="number" value="' + SETTINGS.earnPerHundred + '">' +
       '<label>Points needed for one reward block</label><input id="s-rp" type="number" value="' + SETTINGS.redeemBlockPoints + '">' +
@@ -822,9 +899,10 @@ function printCard(n) {
   if (!l) return;
   const link = tableLink(l.token);
   const svg = QRCode.toSvg(link, 8);
+  const shop = SETTINGS.shopName || 'Tandoor Tales';
   const w = window.open('', '_blank', 'width=480,height=640');
   if (!w) { alert('Please allow pop-ups to print the card.'); return; }
-  w.document.write('<!DOCTYPE html><html><head><title>Table ' + n + ' — Tandoor Tales</title><style>body{font-family:sans-serif;text-align:center;padding:24px}h1{margin:8px 0 0}p{color:#444;word-break:break-all}</style></head><body><h1>Tandoor Tales</h1><h2>Table ' + n + '</h2>' + svg + '<p>Scan to order from your table</p><p>' + link.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p><script>window.onload=function(){window.print();}<\/script></body></html>');
+  w.document.write('<!DOCTYPE html><html><head><title>Table ' + n + ' — ' + shop.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</title><style>body{font-family:sans-serif;text-align:center;padding:24px}h1{margin:8px 0 0}p{color:#444;word-break:break-all}</style></head><body><h1>' + shop.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</h1><h2>Table ' + n + '</h2>' + svg + '<p>Scan to order from your table</p><p>' + link.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p><script>window.onload=function(){window.print();}<\/script></body></html>');
   w.document.close();
 }
 async function regenLink(n) {
@@ -862,10 +940,12 @@ async function setStatus(no, status) {
 }
 async function saveSettings() {
   await api('/api/settings', { method: 'POST', body: JSON.stringify({
+    shopName: $('#s-shop').value.trim(),
     gstPercent: Number($('#s-gst').value), earnPerHundred: Number($('#s-earn').value),
     redeemBlockPoints: Number($('#s-rp').value), redeemBlockValue: Number($('#s-rv').value),
     tableCount: Number($('#s-tc').value) }) });
   await loadSettings(); await loadLinks();
+  if (SETTINGS.shopName) SHOP_NAME = SETTINGS.shopName;
   $('#setMsg').innerHTML = '<div class="ok">Settings saved.</div>';
   renderOwnerTab();
 }

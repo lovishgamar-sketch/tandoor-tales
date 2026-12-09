@@ -8,11 +8,23 @@ live orders, edits the menu and prices, and manages table QR codes.
   GST, loyalty points. Open from a table link (`#t-<token>`) — the table is
   locked in, there is no table-number chooser.
 - **Owner app** (`#owner`) — edit prices, add/hide/delete dishes, live orders
-  (mark served / cancel), settings (GST, loyalty rule, table count), per-table
-  QR codes with copy/print/regenerate.
+  (mark served / cancel), settings (shop name, GST, loyalty rule, table
+  count), per-table QR codes with copy/print/regenerate. Locked behind
+  owner login (Google or owner PIN).
+- **Multi-tenant — one app, many shops** — every Google account is its own
+  restaurant with completely separate data: its own menu, tables, table
+  links, orders and loyalty. Log in with Gmail A and you see only shop A;
+  log in with Gmail B and you see only shop B (a brand-new empty shop).
+  The first Google login ever claims the existing shop data; later accounts
+  start empty. Customers need no login: a table QR link opens that shop's
+  menu. The platform name stays "Tandoor Tales"; each shop sets its own
+  shop name in Settings, shown on its menu and QR cards.
 - **Security** — 32-char per-table tokens, server-side token validation and
   price/availability re-validation, 5 orders per table+mobile per 5 min flood
-  guard. Regenerating a table link kills the old one instantly.
+  guard. Regenerating a table link kills the old one instantly. Owner
+  endpoints require a session token bound to that owner's shop; the Google
+  ID token is verified server-side against Google's keys (RS256, issuer,
+  audience, expiry) — never just decoded in the browser.
 - **Live sync** — the menu polls every 5s, so owner edits appear within
   seconds with no reload.
 - **Installable app (PWA)** — `manifest.json` + `sw.js` + icons in
@@ -22,12 +34,17 @@ live orders, edits the menu and prices, and manages table QR codes.
   prices and loyalty always hit the live server.
 - **Login (optional — guest ordering still works)** — a Login button in the
   top bar offers two real flows, and the logged-in identity is shown in the
-  header and pre-fills checkout:
+  header and pre-fills checkout. The **owner console** (`#owner`) uses the
+  same Google login (or the owner PIN as a fallback) — each Google account
+  opens its own shop, and the PIN is kept only as a fallback until Google
+  login is verified live.
   - **Google** — Google Identity Services button. Needs a Google OAuth
     Client ID: put it in `config.js` (`window.APP_CONFIG.GOOGLE_CLIENT_ID`)
-    or set the `GOOGLE_CLIENT_ID` env var on Render (the server serves it
+    or set the `GOOGLE_CLIENT_ID` env var on the host (the server serves it
     from the env var when set). Until a Client ID is configured, the button
-    shows "Google login setup pending" and stays disabled.
+    shows "Google login setup pending" and stays disabled. The ID token is
+    verified server-side (signature, issuer, audience, expiry) — the owner
+    session it issues is bound to that Google account's shop only.
   - **Mobile OTP** — enter a 10-digit Indian mobile number, get a 6-digit
     code by SMS, verify. Needs an SMS provider — set ONE on Render:
     `MSG91_API_KEY` (+ optional `MSG91_TEMPLATE_ID`) or `TWILIO_SID` +
