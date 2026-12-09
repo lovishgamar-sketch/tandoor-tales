@@ -1,4 +1,4 @@
-// Tandoor Tales — Google sign-in configuration.
+// Lavish — Google sign-in configuration.
 // The Google OAuth Client ID is a PUBLIC identifier (not a secret).
 // How to get one: Google Cloud Console -> APIs & Services -> Credentials ->
 // Create Credentials -> OAuth client ID (Web application), then add the live

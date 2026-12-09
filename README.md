@@ -1,4 +1,8 @@
-# Tandoor Tales — Order from your table
+# Lavish — Order from your table
+
+> Brand note: the app is called **Lavish**. The GitHub repo and the Google
+> Cloud project are still named "Tandoor Tales" for now; only the in-app
+> brand is Lavish.
 
 A restaurant table-ordering system: every table gets its own QR code / link,
 customers open the menu, build a cart and place an order, and the owner sees
@@ -17,8 +21,14 @@ live orders, edits the menu and prices, and manages table QR codes.
   log in with Gmail B and you see only shop B (a brand-new empty shop).
   The first Google login ever claims the existing shop data; later accounts
   start empty. Customers need no login: a table QR link opens that shop's
-  menu. The platform name stays "Tandoor Tales"; each shop sets its own
+  menu. The platform name is "Lavish"; each shop sets its own
   shop name in Settings, shown on its menu and QR cards.
+- **Owner onboarding** — the first Google login for a brand-new shop shows
+  a short setup screen: shop/company name + how many tables. The shop is
+  then created with that many tables and fresh table links, an empty menu
+  and default settings; the owner adds dishes next. (The very first login
+  ever instead migrates the existing shop data, so the original owner skips
+  setup.)
 - **Security** — 32-char per-table tokens, server-side token validation and
   price/availability re-validation, 5 orders per table+mobile per 5 min flood
   guard. Regenerating a table link kills the old one instantly. Owner
@@ -42,14 +52,17 @@ live orders, edits the menu and prices, and manages table QR codes.
     audience, expiry) and the owner session it issues is bound to that
     Google account's shop only.
   - **Google — customer** — the same button in the customer menu logs the
-    customer in at the shop of the table link they opened (a customer
-    session, role `customer`). They get a Profile view with their loyalty
-    points at that shop, their order history at that shop, and small
-    settings (display name, veg-only). A customer session can never open
-    the owner console or touch owner data. Loyalty points are earned only
-    by Google-logged-in customers (10 points per ₹100) and are stored
-    server-side per Google account, so they show on every login from any
-    device. Guests order without login and earn no points. Loyalty
+    customer in with an identity-only session (Google account, no shop
+    attached). The shop always comes from the table QR link: scan another
+    restaurant's QR and the menu, points and orders switch to that
+    restaurant — no re-login needed. Points are stored per restaurant per
+    customer, never shared across shops. They get a Profile view with
+    their loyalty points at that shop, their order history at that shop,
+    and small settings (display name, veg-only). A customer session can
+    never open the owner console or touch owner data. Loyalty points are
+    earned only by Google-logged-in customers (10 points per ₹100) and are
+    stored server-side per Google account, so they show on every login from
+    any device. Guests order without login and earn no points. Loyalty
     redemption at checkout is not built yet.
   - **Google Client ID** — put it in `config.js`
     (`window.APP_CONFIG.GOOGLE_CLIENT_ID`) or set the `GOOGLE_CLIENT_ID`
@@ -62,6 +75,11 @@ live orders, edits the menu and prices, and manages table QR codes.
     consent screen (or add test users) for other accounts. The consent
     screen needs a privacy policy link: this repo ships `privacy.html`,
     served at `/privacy.html`.
+  - **Dish photos** — the owner can add a photo when adding or editing a
+    dish: upload a file (PNG/JPG/WebP, under 2 MB) or paste an image URL.
+    Uploaded photos are stored on the server (persistent data dir) and
+    served from `/images/`; the bundled dish photos keep working as the
+    fallback. A dish without a photo shows its emoji.
   - **Mobile OTP — removed.** Login is Google-only. The old mobile/OTP
     endpoints answer 503 "not available". (The mobile number a guest types
     at checkout is just the order contact number, not a login.)

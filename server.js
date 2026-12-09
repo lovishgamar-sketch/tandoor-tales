@@ -1,4 +1,4 @@
-// Tandoor Tales — standalone public ordering server (zero dependencies, Node built-ins only)
+// Lavish — standalone public ordering server (zero dependencies, Node built-ins only)
 // Serves the single-file frontend + JSON API.
 //
 // MULTI-TENANT: every Google account is one restaurant (tenant) with its own
@@ -120,18 +120,42 @@ function custMap(store) {
   if (!store.customers) store.customers = {};
   return store.customers;
 }
+// A customer record lives per (tenant, customer) inside that tenant's store.
+// The customer session carries only the Google identity, so records are
+// created lazily from the session identity the first time a customer does
+// something at a shop (profile, settings, order). Points are never shared
+// across shops.
+function ensureCustomerRecord(store, sess) {
+  const map = custMap(store.data);
+  let cust = map[sess.customerSub];
+  if (!cust) {
+    cust = { name: sess.name || sess.email || '', email: sess.email || '', photo: sess.photo || '', points: 0, orders: [], createdAt: new Date().toISOString(), settings: { displayName: '', vegOnly: false } };
+    map[sess.customerSub] = cust;
+    store.save();
+  } else if (sess.name || sess.email || sess.photo) {
+    // Keep the stored identity fresh from the latest Google sign-in.
+    let changed = false;
+    if (sess.name && sess.name !== cust.name) { cust.name = sess.name; changed = true; }
+    if (sess.email && sess.email !== cust.email) { cust.email = sess.email; changed = true; }
+    if (sess.photo && sess.photo !== cust.photo) { cust.photo = sess.photo; changed = true; }
+    if (changed) store.save();
+  }
+  return cust;
+}
 function legacyHasShopData() {
   return (db.dishes && db.dishes.length > 0) || (db.orders && db.orders.length > 0) || (db.tableLinks && db.tableLinks.length > 0);
 }
 // Find-or-create a tenant for a Google account. On the FIRST Google login
 // ever, the legacy shop data migrates into that tenant's store and the
 // legacy is marked claimed, so a second account can never claim it too.
-// A brand-new tenant starts empty (no dishes, default settings, 20 tables).
+// A brand-new tenant starts empty (no dishes, default settings, 20 tables)
+// and is flagged setupPending: the owner completes a short setup screen
+// (shop name + table count) on first login before the console opens.
 function ensureTenant(sub, email, name) {
   let rec = tenants.tenants[sub];
   if (rec) return rec;
   const shopName = (name || '').trim() || email;
-  rec = { sub, email, name: name || '', shopName, createdAt: new Date().toISOString() };
+  rec = { sub, email, name: name || '', shopName, createdAt: new Date().toISOString(), setupPending: false };
   tenants.tenants[sub] = rec;
   if (!tenants.legacyClaimedBy && legacyHasShopData()) {
     const store = JSON.parse(JSON.stringify(db));
@@ -146,6 +170,7 @@ function ensureTenant(sub, email, name) {
     const store = newEmptyTenantStore(sub, email, shopName);
     tenantCache.set(sub, store);
     saveTenant(sub);
+    rec.setupPending = true;
   }
   saveTenants();
   return rec;
@@ -176,13 +201,13 @@ function storeForSession(sess) {
   return storeForSub(sess ? sess.tenantSub : null);
 }
 function shopNameFor(sub) {
-  if (!sub) return 'Tandoor Tales';
+  if (!sub) return 'Lavish';
   const rec = tenants.tenants[sub];
   if (rec && rec.shopName) return rec.shopName;
   try {
     const s = getTenant(sub);
-    return (s.settings && s.settings.shopName) || s.shopName || 'Tandoor Tales';
-  } catch (e) { return 'Tandoor Tales'; }
+    return (s.settings && s.settings.shopName) || s.shopName || 'Lavish';
+  } catch (e) { return 'Lavish'; }
 }
 function publicSettings(s) {
   s = s || {};
@@ -230,7 +255,9 @@ function readBody(req) {
     let data = '';
     req.on('data', chunk => {
       data += chunk;
-      if (data.length > 200000) { reject(new Error('body too large')); req.destroy(); }
+      // 3 MB cap: dish photo uploads (base64) need the room; every other
+      // body this server accepts is a few hundred bytes.
+      if (data.length > 3000000) { reject(new Error('body too large')); req.destroy(); }
     });
     req.on('end', () => {
       if (!data) return resolve({});
@@ -248,17 +275,21 @@ function readBody(req) {
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OWNER_MAX_FAILS = 5;
 const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method, role, customerSub }
+const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method, role, customerSub, name, email, photo }
 const googleFails = new Map();   // client IP -> [epoch ms of failed Google verifications]
 
 function ownerClientIp(req) {
   const fwd = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
 }
-function issueOwnerSession(tenantSub, method, role, customerSub) {
+// Customer sessions are identity-only: they carry the Google identity
+// (customerSub + name/email/photo) and NO tenant. The shop always comes
+// from the table token the customer scanned.
+function issueOwnerSession(tenantSub, method, role, customerSub, identity) {
   const token = crypto.randomBytes(32).toString('hex');
+  const id = identity || {};
   ownerSessions.set(crypto.createHash('sha256').update(token).digest('hex'),
-    { expiresAt: Date.now() + OWNER_SESSION_TTL_MS, tenantSub: tenantSub || null, method, role: role || 'owner', customerSub: customerSub || null });
+    { expiresAt: Date.now() + OWNER_SESSION_TTL_MS, tenantSub: tenantSub || null, method, role: role || 'owner', customerSub: customerSub || null, name: id.name || '', email: id.email || '', photo: id.photo || '' });
   return token;
 }
 function ownerSessionValid(req) {
@@ -376,6 +407,25 @@ function normMobile(m) {
   return /^[6-9]\d{9}$/.test(d) ? d : null;
 }
 
+// ---- Dish photos ----
+// Uploaded dish photos live in the persistent data dir (DATA_DIR/images)
+// so they survive redeploys; the repo images/ dir is the fallback for the
+// bundled dish photos. A dish's `image` is either a full http(s) URL or a
+// plain filename served from /images/.
+const IMAGES_DIR = path.join(DATA_DIR, 'images');
+function validImageUrl(u) { return typeof u === 'string' && /^https?:\/\/[^\s"'<>]{4,2000}$/.test(u.trim()); }
+function looksLikeImage(buf, ext) {
+  if (ext === 'png') return buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+  if (ext === 'jpg') return buf.length > 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+  if (ext === 'webp') return buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+  return false;
+}
+// Delete a previously uploaded photo file (never a URL, never a repo photo).
+function deleteUploadedPhoto(image) {
+  if (!image || typeof image !== 'string' || /^https?:\/\//.test(image)) return;
+  try { fs.unlinkSync(path.join(IMAGES_DIR, path.basename(image))); } catch (e) { /* already gone */ }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
@@ -413,10 +463,19 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
       return res.end(buf);
     }
-    const imgMatch = p.match(/^\/images\/([a-z0-9\-]+\.png)$/);
+    // Dish photos: uploaded files live in DATA_DIR/images (checked first),
+    // the bundled repo photos live in images/ (fallback). A missing photo
+    // is a 404, never a 500 — the client falls back to the dish emoji.
+    const imgMatch = p.match(/^\/images\/([a-z0-9\-]+\.(png|jpe?g|webp))$/);
     if (imgMatch) {
-      const buf = fs.readFileSync(path.join(DIR, 'images', imgMatch[1]));
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      const file = imgMatch[1];
+      const ext = imgMatch[2];
+      const type = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      let buf = null;
+      try { buf = fs.readFileSync(path.join(IMAGES_DIR, file)); } catch (e) {}
+      if (!buf) { try { buf = fs.readFileSync(path.join(DIR, 'images', file)); } catch (e) {} }
+      if (!buf) return sendJson(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=86400' });
       return res.end(buf);
     }
 
@@ -504,19 +563,48 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         method: sess.method,
         role: sess.role,
-        tenant: { shopName: shopNameFor(sub), email: rec ? rec.email : '' }
+        tenant: { shopName: shopNameFor(sub), email: rec ? rec.email : '' },
+        needsSetup: !!(rec && rec.setupPending)
       });
+    }
+    // ---- Owner onboarding: first-login shop setup ----
+    // A brand-new shop (setupPending) has an empty menu and 20 placeholder
+    // tables. The owner completes this once: shop/company name + table
+    // count. It (re)creates exactly that many fresh table links — the links
+    // were never shared yet, so nothing breaks. After setup the flag clears
+    // and this endpoint refuses (use Settings afterwards).
+    if (p === '/api/owner/setup' && method === 'POST') {
+      const sess = requireOwner(req, res); if (!sess) return;
+      const rec = sess.tenantSub ? tenants.tenants[sess.tenantSub] : null;
+      if (!rec || !rec.setupPending) return sendJson(res, 400, { error: 'Shop setup is already complete. Change the name and table count in Settings.' });
+      const b = await readBody(req);
+      const shopName = String(b.shopName || '').trim().slice(0, 80);
+      const tableCount = Number(b.tableCount);
+      if (!shopName) return sendJson(res, 400, { error: 'Please enter your shop name.' });
+      if (!(tableCount >= 1 && tableCount <= 100)) return sendJson(res, 400, { error: 'Tables must be between 1 and 100.' });
+      const store = storeForSession(sess);
+      const tdb = store.data;
+      tdb.settings.shopName = shopName;
+      tdb.shopName = shopName;
+      tdb.settings.tableCount = tableCount;
+      tdb.tableLinks = freshLinks(tableCount);
+      store.save();
+      rec.shopName = shopName;
+      rec.setupPending = false;
+      saveTenants();
+      return sendJson(res, 200, { ok: true, tenant: { shopName, email: rec.email } });
     }
     // ---- Google login (owner + customer) ----
     // POST /api/auth/google {idToken, role} -> session token. The ID token
     // is verified server-side against Google's JWKS (RS256, iss, aud, exp).
     // role 'owner': the tenant is found-or-created (first login ever
     // migrates the legacy shop into that tenant) and an owner session is
-    // issued. role 'customer': the request must also carry the table token
-    // of the shop the customer is sitting at; the customer record is
-    // found-or-created inside THAT tenant's store and a customer session is
-    // issued — it can never open the owner console or touch owner data.
-    // Without a Google Client ID this fails closed with 503.
+    // issued. role 'customer': an identity-only session is issued (Google
+    // sub + name/email/photo, NO tenant). The shop always comes from the
+    // table token the customer scanned — one login works at every shop, and
+    // points are stored per (shop, customer), never shared across shops.
+    // A customer session can never open the owner console or touch owner
+    // data. Without a Google Client ID this fails closed with 503.
     if (p === '/api/auth/google' && method === 'POST') {
       if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
       const ip = ownerClientIp(req);
@@ -534,40 +622,46 @@ const server = http.createServer(async (req, res) => {
       if (b.role === 'owner') {
         const rec = ensureTenant(claims.sub, claims.email, claims.name);
         const token = issueOwnerSession(claims.sub, 'google', 'owner');
-        return sendJson(res, 200, { ok: true, token, tenant: { shopName: rec.shopName, email: rec.email, name: rec.name } });
+        return sendJson(res, 200, { ok: true, token, tenant: { shopName: rec.shopName, email: rec.email, name: rec.name }, needsSetup: !!rec.setupPending });
       }
-      // customer: bind to the shop of the table link they opened
-      const found = resolveTableToken(b.token);
-      if (!found || !found.sub) return sendJson(res, 400, { error: 'Open the menu from your table QR link first, then log in.' });
-      const store = storeForSub(found.sub);
-      const map = custMap(store.data);
-      let cust = map[claims.sub];
-      if (!cust) {
-        cust = { name: claims.name || claims.email, email: claims.email, photo: claims.picture || '', points: 0, orders: [], createdAt: new Date().toISOString(), settings: { displayName: '', vegOnly: false } };
-        map[claims.sub] = cust;
-      } else {
-        cust.name = claims.name || cust.name;
-        cust.email = claims.email;
-        cust.photo = claims.picture || cust.photo;
+      // customer: identity-only session (no tenant). The shop always comes
+      // from the table token the customer scanned — one login works at every
+      // shop, and points stay per (shop, customer). If a table token is
+      // given, it must be valid; the customer record at that shop is primed
+      // so their points are ready. Without a token the login still works —
+      // the customer just needs a table QR to see a shop's points.
+      let found = null;
+      if (b.token) {
+        found = resolveTableToken(b.token);
+        if (!found) return sendJson(res, 400, { error: 'That table link is not valid. Please scan the QR on your table again.' });
       }
-      store.save();
-      const token = issueOwnerSession(found.sub, 'google', 'customer', claims.sub);
+      let points = 0;
+      if (found) {
+        const store = storeForSub(found.sub);
+        const cust = ensureCustomerRecord(store, { customerSub: claims.sub, name: claims.name, email: claims.email, photo: claims.picture });
+        points = cust.points || 0;
+      }
+      const token = issueOwnerSession(null, 'google', 'customer', claims.sub, { name: claims.name, email: claims.email, photo: claims.picture });
       return sendJson(res, 200, {
         ok: true, token,
-        tenant: { shopName: shopNameFor(found.sub) },
-        customer: { name: cust.settings.displayName || cust.name, email: cust.email, photo: cust.photo, points: cust.points }
+        tenant: found ? { shopName: shopNameFor(found.sub) } : null,
+        customer: { name: claims.name || claims.email, email: claims.email, photo: claims.picture || '', points }
       });
     }
     // ---- Customer profile (role=customer only) ----
     if (p === '/api/customer/check' && method === 'GET') {
       const sess = requireCustomer(req, res); if (!sess) return;
-      return sendJson(res, 200, { ok: true, tenant: { shopName: shopNameFor(sess.tenantSub) } });
+      // The session is identity-only; the shop (if any) comes from the
+      // table token in the query. No token yet = valid session, no shop.
+      const found = resolveTableToken(url.searchParams.get('token'));
+      return sendJson(res, 200, { ok: true, tenant: found ? { shopName: shopNameFor(found.sub) } : null });
     }
     if (p === '/api/customer/profile' && method === 'GET') {
       const sess = requireCustomer(req, res); if (!sess) return;
-      const store = storeForSub(sess.tenantSub);
-      const cust = custMap(store.data)[sess.customerSub];
-      if (!cust) return sendJson(res, 404, { error: 'customer not found' });
+      const found = resolveTableToken(url.searchParams.get('token'));
+      if (!found) return sendJson(res, 400, { error: 'Open the menu from your table QR link first — your points and orders belong to that restaurant.' });
+      const store = storeForSub(found.sub);
+      const cust = ensureCustomerRecord(store, sess);
       const byNo = new Map((store.data.orders || []).map(o => [o.orderNo, o]));
       const orders = (cust.orders || []).slice(0, 50).map(no => {
         const o = byNo.get(no);
@@ -581,10 +675,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/customer/settings' && method === 'POST') {
       const sess = requireCustomer(req, res); if (!sess) return;
-      const store = storeForSub(sess.tenantSub);
-      const cust = custMap(store.data)[sess.customerSub];
-      if (!cust) return sendJson(res, 404, { error: 'customer not found' });
       const b = await readBody(req);
+      const found = resolveTableToken(b.token);
+      if (!found) return sendJson(res, 400, { error: 'Open the menu from your table QR link first — your settings belong to that restaurant.' });
+      const store = storeForSub(found.sub);
+      const cust = ensureCustomerRecord(store, sess);
       if (!cust.settings) cust.settings = { displayName: '', vegOnly: false };
       if (b.displayName != null) cust.settings.displayName = String(b.displayName).trim().slice(0, 60);
       if (b.vegOnly != null) cust.settings.vegOnly = !!b.vegOnly;
@@ -646,8 +741,10 @@ const server = http.createServer(async (req, res) => {
       let points = 0;
       let loyaltyBalance = 0;
       let custRec = null;
-      if (custSess && custSess.role === 'customer' && custSess.tenantSub === found.sub && custSess.customerSub) {
-        custRec = custMap(tdb)[custSess.customerSub];
+      // Customer sessions are identity-only: any valid customer session earns
+      // points at the shop of the table link in this order.
+      if (custSess && custSess.role === 'customer' && custSess.customerSub) {
+        custRec = ensureCustomerRecord(store, custSess);
       }
       if (custRec) {
         points = Math.floor(subtotal / 100) * tdb.settings.earnPerHundred;
@@ -702,16 +799,62 @@ const server = http.createServer(async (req, res) => {
       const name = String(b.name || '').trim();
       const price = Number(b.price);
       if (!name || !(price > 0)) return sendJson(res, 400, { error: 'Dish name and a valid price are required.' });
+      let image = '';
+      if (b.image != null && String(b.image).trim()) {
+        if (!validImageUrl(b.image)) return sendJson(res, 400, { error: 'Please enter a valid image URL (http or https).' });
+        image = String(b.image).trim();
+      }
       const dish = {
         id: tdb.nextDishId++, name, price: Math.round(price),
         category: String(b.category || 'Starters').trim() || 'Starters',
         description: String(b.description || '').trim(),
         emoji: String(b.emoji || '🍽️').trim() || '🍽️',
-        veg: !!b.veg, available: true
+        veg: !!b.veg, available: true, image
       };
       tdb.dishes.push(dish);
       store.save();
       return sendJson(res, 200, { dish });
+    }
+    // Dish photo: upload a file (base64 data URL, PNG/JPG/WebP, under 2 MB),
+    // set an image URL, or remove the photo. Uploaded files are stored in
+    // DATA_DIR/images and served from /images/ (data dir first).
+    const photoMatch = p.match(/^\/api\/dishes\/(\d+)\/photo$/);
+    if (photoMatch && method === 'POST') {
+      const sess = requireOwner(req, res); if (!sess) return;
+      const store = storeForSession(sess);
+      const tdb = store.data;
+      const dish = tdb.dishes.find(d => d.id === Number(photoMatch[1]));
+      if (!dish) return sendJson(res, 404, { error: 'dish not found' });
+      const b = await readBody(req);
+      if (b.remove) {
+        deleteUploadedPhoto(dish.image);
+        dish.image = '';
+        store.save();
+        return sendJson(res, 200, { dish });
+      }
+      if (typeof b.url === 'string' && b.url.trim()) {
+        if (!validImageUrl(b.url)) return sendJson(res, 400, { error: 'Please enter a valid image URL (http or https).' });
+        deleteUploadedPhoto(dish.image);
+        dish.image = b.url.trim();
+        store.save();
+        return sendJson(res, 200, { dish });
+      }
+      if (typeof b.dataUrl === 'string' && b.dataUrl) {
+        const m = b.dataUrl.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/);
+        if (!m) return sendJson(res, 400, { error: 'Please choose a PNG, JPG or WebP photo.' });
+        const buf = Buffer.from(m[2], 'base64');
+        if (buf.length === 0 || buf.length > 2 * 1024 * 1024) return sendJson(res, 400, { error: 'Photo must be under 2 MB.' });
+        const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+        if (!looksLikeImage(buf, ext)) return sendJson(res, 400, { error: 'That file does not look like a photo.' });
+        const name = 'dish-' + dish.id + '-' + crypto.randomBytes(4).toString('hex') + '.' + ext;
+        fs.mkdirSync(IMAGES_DIR, { recursive: true });
+        fs.writeFileSync(path.join(IMAGES_DIR, name), buf);
+        deleteUploadedPhoto(dish.image);
+        dish.image = name;
+        store.save();
+        return sendJson(res, 200, { dish });
+      }
+      return sendJson(res, 400, { error: 'Send a photo file, an image URL, or remove: true.' });
     }
     const dishMatch = p.match(/^\/api\/dishes\/(\d+)$/);
     if (dishMatch && method === 'PATCH') {
@@ -723,6 +866,12 @@ const server = http.createServer(async (req, res) => {
       if (!dish) return sendJson(res, 404, { error: 'dish not found' });
       if (b.name != null && String(b.name).trim()) dish.name = String(b.name).trim();
       if (b.price != null && Number(b.price) > 0) dish.price = Math.round(Number(b.price));
+      if (b.image != null) {
+        const u = String(b.image).trim();
+        if (u && !validImageUrl(u)) return sendJson(res, 400, { error: 'Please enter a valid image URL (http or https).' });
+        deleteUploadedPhoto(dish.image);
+        dish.image = u;
+      }
       if (b.category != null) dish.category = String(b.category).trim() || dish.category;
       if (b.description != null) dish.description = String(b.description);
       if (b.emoji != null) dish.emoji = String(b.emoji).trim() || dish.emoji;
@@ -750,5 +899,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('Tandoor Tales public server listening on port ' + PORT);
+  console.log('Lavish public server listening on port ' + PORT);
 });

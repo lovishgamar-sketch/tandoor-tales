@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#ffffff">
-<meta name="description" content="Order from your table — Tandoor Tales restaurant menu, live orders and loyalty.">
+<meta name="description" content="Order from your table — Lavish restaurant menu, live orders and loyalty.">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Tandoor Tales">
+<meta name="apple-mobile-web-app-title" content="Lavish">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<title>Tandoor Tales — Order from your table</title>
+<title>Lavish — Order from your table</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fafafa; color: #111; }
@@ -79,6 +79,7 @@
   .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #e5e5e5; }
   .auth-id { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
   /* Premium login: clean white card, generous spacing, soft shadow — no clutter. */
+  .auth-brand { font-size: 12px; font-weight: 800; letter-spacing: 3px; color: #999; text-transform: uppercase; margin-bottom: 12px; }
   .auth-card { background: #fff; border: 1px solid #e8e8e8; border-radius: 20px; padding: 38px 30px 28px; margin: 48px auto; max-width: 460px; text-align: center; box-shadow: 0 14px 44px rgba(0,0,0,.08); }
   .auth-mark { width: 68px; height: 68px; border-radius: 50%; background: #111; color: #fff; font-size: 30px; display: flex; align-items: center; justify-content: center; margin: 0 auto 18px; }
   .auth-card h2 { margin: 0 0 8px; font-size: 25px; letter-spacing: -0.4px; }
@@ -95,7 +96,7 @@
 <body>
 <header class="topbar">
   <div class="topbar-inner" id="topbarInner">
-    <div class="brand">Tandoor Tales<small>Order from your table</small></div>
+    <div class="brand">Lavish<small>Order from your table</small></div>
     <div class="row" id="topRight"></div>
     <div class="row" id="authArea"></div>
   </div>
@@ -131,7 +132,7 @@
     <div class="row" style="justify-content:flex-end"><button class="btn ghost small" onclick="closeLogin()">✕ Close</button></div>
     <div class="auth-head">
       <div class="auth-mark">🍽️</div>
-      <h2>Sign in to Tandoor Tales</h2>
+      <h2>Sign in to Lavish</h2>
       <p class="auth-sub">Log in with Google to save your loyalty points and see your orders at this restaurant. Your points stay on your Google account and show on any device.</p>
     </div>
     <div class="auth-google">
@@ -346,7 +347,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN');
 
 let MENU = [], SETTINGS = { gstPercent: 5, earnPerHundred: 10, redeemBlockPoints: 10, redeemBlockValue: 5, tableCount: 20 };
-let SHOP_NAME = 'Tandoor Tales'; // this shop's name (from its own menu); the platform stays "Tandoor Tales"
+let SHOP_NAME = 'Lavish'; // this shop's name (from its own menu); the platform is "Lavish"
 let TENANT = null; // { shopName, email } of the logged-in owner, from /api/auth/owner/check
 let LIVE_API = false; // true once /api/config answers (live server); false on static hosting
 let STATIC_MODE = false; // true on static hosting (e.g. GitHub Pages): menu from menu.json, ordering disabled
@@ -355,7 +356,7 @@ let CART = new Map(), ORDERS = [], LINKS = [], LAST_ORDER = null, LOYALTY = 0;
 let IDENTITY = null; // { method: 'google', name, email, picture } — saved in localStorage
 try { IDENTITY = JSON.parse(localStorage.getItem('tt_identity') || 'null'); } catch (e) { IDENTITY = null; }
 let deferredInstallPrompt = null;
-let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
+let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu', photoEditorId = null;
 
 /* ---------- Owner Google session ---------- */
 // The owner console (#owner) opens only with a Google sign-in. The server
@@ -476,10 +477,13 @@ function logout() {
   if (!$('#view-customer').classList.contains('hidden')) renderCustomer();
 }
 async function loadLoyalty() {
-  // Google-logged-in customers: points live on their Google account at this
-  // shop (server-side). Guests have no points.
+  // Google-logged-in customers: points live on their Google account, per
+  // shop (server-side). The shop comes from the table link in the URL —
+  // scan another restaurant's QR and the points shown switch to that shop.
+  // Guests have no points.
   if (!CUSTOMER_TOKEN) return;
-  try { const j = await api('/api/customer/profile', { auth: 'customer' }); LOYALTY = j.points || 0; if (j.settings) vegOnly = !!j.settings.vegOnly; } catch (e) {}
+  if (!TOKEN) { LOYALTY = 0; renderAuth(); return; }
+  try { const j = await api('/api/customer/profile?token=' + encodeURIComponent(TOKEN), { auth: 'customer' }); LOYALTY = j.points || 0; if (j.settings) vegOnly = !!j.settings.vegOnly; } catch (e) {}
   renderAuth();
 }
 function openLogin() {
@@ -494,22 +498,24 @@ function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidd
    window.APP_CONFIG.GOOGLE_CLIENT_ID (config.js). If it is empty, the button
    stays disabled with an honest "setup pending" note — login is never faked.
    The ID token is verified SERVER-side (/api/auth/google). From the customer
-   menu this creates a CUSTOMER session (role=customer) bound to the shop of
-   the table link: it can load the customer's profile/points and earn points
-   on orders, but it can never open the owner console or touch owner data.
-   Customer login needs a table link — without one there is no shop to bind
-   to, so the button asks the user to open the menu from their table's QR
-   code first. (The old verify-only endpoint /api/auth/customer/google still
-   exists on the server but is no longer used by this client.) */
+   menu this creates a CUSTOMER session (role=customer) that carries only
+   the Google identity — no shop attached. The shop always comes from the
+   table link: it can load the customer's profile/points at that shop and
+   earn points on orders there, but it can never open the owner console or
+   touch owner data. Scan another restaurant's QR and the shop switches,
+   no re-login needed. (The old verify-only endpoint
+   /api/auth/customer/google still exists on the server but is no longer
+   used by this client.) */
 function googleClientId() { return (window.APP_CONFIG && window.APP_CONFIG.GOOGLE_CLIENT_ID) || ''; }
 async function handleGoogleCredential(resp) {
   const msg = $('#googleMsg');
-  if (!TOKEN) {
-    if (msg) msg.innerHTML = '<div class="err">Please open the menu from your table\u2019s QR code first, then log in — your profile and points belong to that restaurant.</div>';
-    return;
-  }
+  // Customer login is identity-only: one Google login works at every shop.
+  // The shop (and its points) always come from the table QR link in the
+  // URL — scan another restaurant's QR and the shop switches, no re-login.
   try {
-    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential, role: 'customer', token: TOKEN }) });
+    const body = { idToken: resp && resp.credential, role: 'customer' };
+    if (TOKEN) body.token = TOKEN;
+    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify(body) });
     CUSTOMER_TOKEN = j.token;
     try { localStorage.setItem('tt_customer_token', CUSTOMER_TOKEN); } catch (e) {}
     const c = j.customer || {};
@@ -580,7 +586,11 @@ async function route() {
     return;
   }
   if (h.startsWith('#t-')) {
-    TOKEN = h.slice(3);
+    const newToken = h.slice(3);
+    // Switching restaurants (a different table QR): the cart and the last
+    // order ticket belong to the old shop — drop them, then re-resolve.
+    if (TOKEN && newToken !== TOKEN) { CART.clear(); LAST_ORDER = null; }
+    TOKEN = newToken;
     try {
       const r = await api('/api/resolve?token=' + encodeURIComponent(TOKEN));
       if (r.tableNo) {
@@ -590,6 +600,7 @@ async function route() {
         setTopRight('<span class="badge-lock">🔒 Table ' + TABLE_NO + '</span>');
         show('view-customer');
         renderCustomer();
+        loadLoyalty(); // points shown are for THIS shop
         return;
       }
     } catch (e) {}
@@ -650,7 +661,12 @@ function dishImageFile(name) {
 }
 function dishTile(d) {
   var em = d.emoji || '🍽️';
-  return "<img src=\"images/" + dishImageFile(d.name) + "\" alt=\"\" loading=\"lazy\" style=\"width:100%;height:100%;object-fit:cover;border-radius:10px\" onerror='this.outerHTML=" + JSON.stringify(em) + "'>";
+  // An owner-set photo wins (uploaded file or image URL); otherwise the
+  // bundled photo for the dish name, with the emoji as fallback.
+  var src = d.image
+    ? (/^https?:\/\//.test(d.image) ? d.image : 'images/' + d.image)
+    : 'images/' + dishImageFile(d.name);
+  return "<img src=\"" + src + "\" alt=\"\" loading=\"lazy\" style=\"width:100%;height:100%;object-fit:cover;border-radius:10px\" onerror='this.outerHTML=" + JSON.stringify(em) + "'>";
 }
 function renderCustomer() {
   const el = $('#view-customer');
@@ -740,10 +756,16 @@ async function placeOrder() {
 async function loadProfile() {
   const el = $('#view-profile');
   if (!CUSTOMER_TOKEN) { show('view-notice'); return; }
+  // Points and orders are per shop — the shop comes from the table link in
+  // the URL. Without one, ask the customer to scan their table's QR.
+  if (!TOKEN) {
+    el.innerHTML = '<div class="notice"><div class="big">📷</div><h2>Scan the QR on your table</h2><p class="muted">Your points and orders belong to the restaurant you are sitting at — scan its table QR to see them here.</p></div>';
+    return;
+  }
   el.innerHTML = '<div class="notice"><p class="muted">Loading your profile…</p></div>';
   try {
-    const chk = await api('/api/customer/check', { auth: 'customer' });
-    const p = await api('/api/customer/profile', { auth: 'customer' });
+    const chk = await api('/api/customer/check?token=' + encodeURIComponent(TOKEN), { auth: 'customer' });
+    const p = await api('/api/customer/profile?token=' + encodeURIComponent(TOKEN), { auth: 'customer' });
     if (chk.tenant && chk.tenant.shopName) SHOP_NAME = chk.tenant.shopName;
     LOYALTY = p.points || 0;
     if (p.settings) vegOnly = !!p.settings.vegOnly;
@@ -787,7 +809,7 @@ async function saveCustomerSettings() {
   const veg = !!($('#custVegOnly') && $('#custVegOnly').checked);
   if (msg) msg.textContent = 'Saving…';
   try {
-    const j = await api('/api/customer/settings', { method: 'POST', auth: 'customer', body: JSON.stringify({ displayName, vegOnly: veg }) });
+    const j = await api('/api/customer/settings', { method: 'POST', auth: 'customer', body: JSON.stringify({ token: TOKEN, displayName, vegOnly: veg }) });
     vegOnly = !!(j.settings && j.settings.vegOnly); // applies to the menu filter
     if (msg) msg.textContent = 'Saved.';
     if (IDENTITY) setIdentity({ method: 'google', name: j.name || IDENTITY.name || '', email: IDENTITY.email || '', picture: IDENTITY.picture || '' });
@@ -803,7 +825,13 @@ async function renderOwner() {
   // one, only the login screen is shown — never the console itself.
   let ok = false;
   if (OWNER_TOKEN) {
-    try { const c = await api('/api/auth/owner/check'); ok = true; TENANT = c.tenant || null; } catch (e) { ok = false; }
+    try {
+      const c = await api('/api/auth/owner/check');
+      ok = true; TENANT = c.tenant || null;
+      // First login for a brand-new shop: complete the short setup screen
+      // (shop name + table count) before the console opens.
+      if (c.needsSetup) { renderOwnerSetup(); return; }
+    } catch (e) { ok = false; }
   }
   if (!ok) { ownerLogout(); renderOwnerLogin(); return; }
   // Load the owner data with the session token, then render the console.
@@ -822,6 +850,7 @@ async function renderOwner() {
 function renderOwnerLogin(msg) {
   const el = $('#view-owner');
   el.innerHTML = '<div class="auth-card">' +
+    '<div class="auth-brand">Lavish</div>' +
     '<div class="auth-mark">🔒</div>' +
     '<h2>Owner login</h2>' +
     '<p class="auth-sub">Sign in with Google to open your shop. Each Google account is its own restaurant — its own menu, tables, orders and loyalty.</p>' +
@@ -871,9 +900,45 @@ async function handleOwnerGoogleCredential(resp) {
     try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
     TENANT = j.tenant || null;
     if (TENANT) setIdentity({ method: 'google', name: TENANT.name || TENANT.email, email: TENANT.email, picture: '' });
+    if (j.needsSetup) { renderOwnerSetup(); return; }
     renderOwner();
   } catch (e) {
     if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Google sign-in failed. Please try again.') + '</div>';
+  }
+}
+/* Owner onboarding: a brand-new shop's first login shows this setup screen
+   (shop/company name + table count) before the console opens. The shop is
+   created empty — the owner adds dishes next. */
+function renderOwnerSetup() {
+  const el = $('#view-owner');
+  el.innerHTML = '<div class="auth-card">' +
+    '<div class="auth-brand">Lavish</div>' +
+    '<div class="auth-mark">🏪</div>' +
+    '<h2>Set up your shop</h2>' +
+    '<p class="auth-sub">Tell us about your restaurant — you can change this later in Settings.</p>' +
+    '<div style="text-align:left;margin-top:20px">' +
+    '<label>Shop / company name</label>' +
+    '<input id="setupShopName" type="text" maxlength="80" placeholder="e.g. Sharma Dhaba" value="' + esc(TENANT && TENANT.shopName ? TENANT.shopName : '') + '">' +
+    '<label>How many tables does your shop have?</label>' +
+    '<input id="setupTables" type="number" min="1" max="100" value="20">' +
+    '<div id="setupMsg"></div>' +
+    '<div style="margin-top:16px"><button class="btn" style="width:100%" onclick="saveOwnerSetup()">Create my shop</button></div></div>' +
+    '<p class="auth-note">Your menu starts empty — you will add your dishes next.</p></div>';
+  const n = $('#setupShopName'); if (n) n.focus();
+}
+async function saveOwnerSetup() {
+  const msg = $('#setupMsg');
+  const shopName = ($('#setupShopName') ? $('#setupShopName').value : '').trim();
+  const tableCount = Number($('#setupTables') ? $('#setupTables').value : 20);
+  if (!shopName) { if (msg) msg.innerHTML = '<div class="err">Please enter your shop name.</div>'; return; }
+  if (!(tableCount >= 1 && tableCount <= 100)) { if (msg) msg.innerHTML = '<div class="err">Tables must be between 1 and 100.</div>'; return; }
+  if (msg) msg.innerHTML = '<p class="muted">Creating your shop…</p>';
+  try {
+    const j = await api('/api/owner/setup', { method: 'POST', body: JSON.stringify({ shopName, tableCount }) });
+    if (j.tenant) TENANT = j.tenant;
+    renderOwner();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Could not create your shop. Please try again.') + '</div>';
   }
 }
 function renderOwnerTab() {
@@ -885,17 +950,31 @@ function renderOwnerTab() {
       '<input id="nd-cat" placeholder="Category" style="flex:1;min-width:120px"><input id="nd-emoji" placeholder="🍽️" style="width:64px">' +
       '<label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="nd-veg" checked style="width:auto"> Veg</label>' +
       '<button class="btn" onclick="addDish()">+ Add dish</button></div>' +
-      '<input id="nd-desc" placeholder="Description (optional)" style="margin-top:8px"><div id="addErr"></div></div>';
+      '<input id="nd-desc" placeholder="Description (optional)" style="margin-top:8px">' +
+      '<div class="row wrap" style="margin-top:8px"><input id="nd-photo-file" type="file" accept="image/png,image/jpeg,image/webp" style="flex:1;min-width:180px"><input id="nd-photo-url" type="url" placeholder="or paste an image URL" style="flex:1;min-width:180px"></div>' +
+      '<p class="muted" style="margin:6px 0 0">Photo (optional): upload a file or paste an image URL — a file wins over a URL.</p><div id="addErr"></div></div>';
     html += '<div class="card"><div style="overflow-x:auto"><table><tr><th>Dish</th><th>Category</th><th>Price</th><th>Veg</th><th>Shown</th><th></th></tr>';
     for (const d of MENU) {
-      html += '<tr><td><b>' + esc(d.name) + '</b><br><span class="muted">' + esc(d.description || '') + '</span></td>' +
+      const thumb = d.image ? '<img src="' + esc(/^https?:\/\//.test(d.image) ? d.image : 'images/' + d.image) + '" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:8px" onerror="this.remove()">' : '';
+      html += '<tr><td>' + thumb + '<b>' + esc(d.name) + '</b><br><span class="muted">' + esc(d.description || '') + '</span></td>' +
         '<td>' + esc(d.category) + '</td>' +
         '<td><input type="number" value="' + d.price + '" id="price-' + d.id + '" style="width:84px;padding:6px"> <button class="btn small ghost" onclick="savePrice(' + d.id + ')">Save</button></td>' +
         '<td>' + (d.veg ? '🟢 Veg' : '🔴 Non-veg') + '</td>' +
         '<td><button class="btn small ghost" onclick="toggleAvail(' + d.id + ',' + (!d.available) + ')">' + (d.available ? 'Hide' : 'Show') + '</button></td>' +
-        '<td><button class="btn small danger" onclick="deleteDish(' + d.id + ',\'' + esc(d.name).replace(/'/g, "\\'") + '\')">Delete</button></td></tr>';
+        '<td><div class="row" style="gap:6px"><button class="btn small ghost" onclick="photoEditorId=' + d.id + ';renderOwnerTab()">📷 Photo</button><button class="btn small danger" onclick="deleteDish(' + d.id + ',\'' + esc(d.name).replace(/'/g, "\\'") + '\')">Delete</button></div></td></tr>';
     }
     html += '</table></div></div>';
+    if (photoEditorId) {
+      const d = MENU.find(x => x.id === photoEditorId);
+      if (d) {
+        html += '<div class="card"><h3 style="margin-top:0">Photo — ' + esc(d.name) + '</h3>' +
+          '<div class="row wrap"><input id="ph-file" type="file" accept="image/png,image/jpeg,image/webp" style="flex:1;min-width:180px"><input id="ph-url" type="url" placeholder="or paste an image URL" value="' + esc(/^https?:\/\//.test(d.image || '') ? d.image : '') + '" style="flex:1;min-width:180px"></div>' +
+          '<p class="muted" style="margin:6px 0 0">Upload a file or paste an image URL — a file wins over a URL.</p>' +
+          '<div class="row" style="margin-top:10px"><button class="btn" onclick="saveDishPhoto(' + d.id + ')">Save photo</button>' +
+          (d.image ? '<button class="btn ghost" onclick="removeDishPhoto(' + d.id + ')">Remove photo</button>' : '') +
+          '<button class="btn ghost" onclick="photoEditorId=null;renderOwnerTab()">Cancel</button></div><div id="phErr"></div></div>';
+      }
+    }
     body.innerHTML = html;
   } else if (ownerTab === 'orders') {
     if (!ORDERS.length) { body.innerHTML = '<div class="card"><p class="muted">No orders yet. Orders from customers will appear here live.</p></div>'; return; }
@@ -955,7 +1034,7 @@ function printCard(n) {
   if (!l) return;
   const link = tableLink(l.token);
   const svg = QRCode.toSvg(link, 8);
-  const shop = SETTINGS.shopName || 'Tandoor Tales';
+  const shop = SETTINGS.shopName || 'Lavish';
   const w = window.open('', '_blank', 'width=480,height=640');
   if (!w) { alert('Please allow pop-ups to print the card.'); return; }
   w.document.write('<!DOCTYPE html><html><head><title>Table ' + n + ' — ' + shop.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</title><style>body{font-family:sans-serif;text-align:center;padding:24px}h1{margin:8px 0 0}p{color:#444;word-break:break-all}</style></head><body><h1>' + shop.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</h1><h2>Table ' + n + '</h2>' + svg + '<p>Scan to order from your table</p><p>' + link.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p><script>window.onload=function(){window.print();}<\/script></body></html>');
@@ -972,7 +1051,54 @@ async function addDish() {
   const name = $('#nd-name').value.trim(), price = Number($('#nd-price').value);
   const err = $('#addErr');
   if (!name || !(price > 0)) { err.innerHTML = '<div class="err">Dish name and a valid price are required.</div>'; return; }
-  await api('/api/dishes', { method: 'POST', body: JSON.stringify({ name, price, category: $('#nd-cat').value.trim() || 'Starters', emoji: $('#nd-emoji').value.trim() || '🍽️', veg: $('#nd-veg').checked, description: $('#nd-desc').value.trim() }) });
+  const photoUrl = ($('#nd-photo-url') ? $('#nd-photo-url').value : '').trim();
+  const fileInput = $('#nd-photo-file');
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  let dish;
+  try {
+    const j = await api('/api/dishes', { method: 'POST', body: JSON.stringify({ name, price, category: $('#nd-cat').value.trim() || 'Starters', emoji: $('#nd-emoji').value.trim() || '🍽️', veg: $('#nd-veg').checked, description: $('#nd-desc').value.trim(), image: photoUrl || undefined }) });
+    dish = j.dish;
+  } catch (e) { err.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; return; }
+  if (file) {
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      await api('/api/dishes/' + dish.id + '/photo', { method: 'POST', body: JSON.stringify({ dataUrl }) });
+    } catch (e) { err.innerHTML = '<div class="err">Dish added, but the photo could not be saved: ' + esc(e.message) + '</div>'; }
+  }
+  await loadMenu(); renderOwnerTab();
+}
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('Could not read that file.'));
+    r.readAsDataURL(file);
+  });
+}
+async function saveDishPhoto(id) {
+  const err = $('#phErr');
+  const fileInput = $('#ph-file');
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  const url = ($('#ph-url') ? $('#ph-url').value : '').trim();
+  try {
+    if (file) {
+      const dataUrl = await readFileAsDataUrl(file);
+      await api('/api/dishes/' + id + '/photo', { method: 'POST', body: JSON.stringify({ dataUrl }) });
+    } else if (url) {
+      await api('/api/dishes/' + id + '/photo', { method: 'POST', body: JSON.stringify({ url }) });
+    } else {
+      if (err) err.innerHTML = '<div class="err">Choose a photo file or paste an image URL.</div>';
+      return;
+    }
+    photoEditorId = null;
+    await loadMenu(); renderOwnerTab();
+  } catch (e) {
+    if (err) err.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+  }
+}
+async function removeDishPhoto(id) {
+  await api('/api/dishes/' + id + '/photo', { method: 'POST', body: JSON.stringify({ remove: true }) });
+  photoEditorId = null;
   await loadMenu(); renderOwnerTab();
 }
 async function savePrice(id) {
