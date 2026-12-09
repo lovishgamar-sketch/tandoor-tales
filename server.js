@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const https = require('https');
 
 const DIR = __dirname;
-const DATA_FILE = path.join(DIR, 'data.json');
+const DATA_FILE = path.join(process.env.DATA_DIR || DIR, 'data.json');
 const INDEX_FILE = path.join(DIR, 'index.html');
 const PUBLIC_URL_FILE = path.join(DIR, 'public-url.txt');
 const PORT = Number(process.env.PORT || 3000);
