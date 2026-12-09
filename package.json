@@ -1,0 +1,12 @@
+{
+  "name": "tandoor-tales",
+  "version": "1.0.0",
+  "description": "Tandoor Tales — table QR ordering system with live owner app",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
