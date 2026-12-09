@@ -110,8 +110,16 @@ function newEmptyTenantStore(sub, email, shopName) {
     dishes: [],
     settings: { shopName, gstPercent: 5, earnPerHundred: 10, redeemBlockPoints: 10, redeemBlockValue: 5, tableCount: 20 },
     tableLinks: freshLinks(20),
-    orders: [], loyalty: {}, nextOrderNo: 1001, nextDishId: 1
+    orders: [], loyalty: {}, customers: {}, nextOrderNo: 1001, nextDishId: 1
   };
+}
+// Per-customer records live inside the tenant's store, keyed by Google sub:
+// { name, email, photo, points, orders: [orderNos], createdAt,
+//   settings: { displayName, vegOnly } }. Points are per Google account and
+// persist in the store, so they survive across devices and sessions.
+function custMap(store) {
+  if (!store.customers) store.customers = {};
+  return store.customers;
 }
 function legacyHasShopData() {
   return (db.dishes && db.dishes.length > 0) || (db.orders && db.orders.length > 0) || (db.tableLinks && db.tableLinks.length > 0);
@@ -243,7 +251,7 @@ function readBody(req) {
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OWNER_MAX_FAILS = 5;
 const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
-const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method }
+const ownerSessions = new Map(); // sha256(session token) -> { expiresAt, tenantSub, method, role, customerSub }
 const ownerFails = new Map();    // client IP -> [epoch ms of failed PIN attempts]
 const googleFails = new Map();   // client IP -> [epoch ms of failed Google verifications]
 
@@ -260,10 +268,10 @@ function ownerKeyMatches(submitted) {
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
-function issueOwnerSession(tenantSub, method) {
+function issueOwnerSession(tenantSub, method, role, customerSub) {
   const token = crypto.randomBytes(32).toString('hex');
   ownerSessions.set(crypto.createHash('sha256').update(token).digest('hex'),
-    { expiresAt: Date.now() + OWNER_SESSION_TTL_MS, tenantSub: tenantSub || null, method });
+    { expiresAt: Date.now() + OWNER_SESSION_TTL_MS, tenantSub: tenantSub || null, method, role: role || 'owner', customerSub: customerSub || null });
   return token;
 }
 function ownerSessionValid(req) {
@@ -277,7 +285,12 @@ function ownerSessionValid(req) {
 }
 function requireOwner(req, res) {
   const sess = ownerSessionValid(req);
-  if (!sess) { sendJson(res, 401, { error: 'owner login required' }); return null; }
+  if (!sess || sess.role !== 'owner') { sendJson(res, 401, { error: 'owner login required' }); return null; }
+  return sess;
+}
+function requireCustomer(req, res) {
+  const sess = ownerSessionValid(req);
+  if (!sess || sess.role !== 'customer') { sendJson(res, 401, { error: 'customer login required' }); return null; }
   return sess;
 }
 function failCount(map, ip) {
@@ -435,7 +448,8 @@ const server = http.createServer(async (req, res) => {
     const STATIC_FILES = {
       '/manifest.json': 'application/manifest+json; charset=utf-8',
       '/sw.js': 'application/javascript; charset=utf-8',
-      '/menu.json': 'application/json; charset=utf-8'
+      '/menu.json': 'application/json; charset=utf-8',
+      '/privacy.html': 'text/html; charset=utf-8'
     };
     if (p === '/config.js') {
       // Prefer the GOOGLE_CLIENT_ID env var over the file.
@@ -470,12 +484,12 @@ const server = http.createServer(async (req, res) => {
     // can never be read through another shop's context.
     if (p === '/api/menu' && method === 'GET') {
       const sess = ownerSessionValid(req);
-      if (sess) {
+      if (sess && sess.role === 'owner') {
         const store = storeForSession(sess);
         return sendJson(res, 200, { dishes: store.data.dishes, shopName: shopNameFor(sess.tenantSub), settings: publicSettings(store.data.settings) });
       }
       const found = resolveTableToken(url.searchParams.get('token'));
-      if (!found) return sendJson(res, 400, { error: 'A valid table link is required to view the menu.' });
+      if (!found) return sendJson(res, 401, { error: 'A valid table link is required to view the menu.' });
       const store = storeForSub(found.sub);
       return sendJson(res, 200, { dishes: store.data.dishes, shopName: shopNameFor(found.sub), settings: publicSettings(store.data.settings) });
     }
@@ -558,27 +572,32 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/auth/owner/check' && method === 'GET') {
       const sess = ownerSessionValid(req);
-      if (!sess) return sendJson(res, 401, { error: 'owner login required' });
+      if (!sess || sess.role !== 'owner') return sendJson(res, 401, { error: 'owner login required' });
       const sub = sess.tenantSub;
       const rec = sub ? tenants.tenants[sub] : null;
       return sendJson(res, 200, {
         ok: true,
         method: sess.method,
+        role: sess.role,
         tenant: { shopName: shopNameFor(sub), email: rec ? rec.email : '' }
       });
     }
-    // ---- Google login (owner) ----
-    // POST /api/auth/google {idToken} -> {ok:true, token, tenant}. The ID
-    // token is verified server-side against Google's JWKS (RS256, iss, aud,
-    // exp). On success the tenant is found-or-created (first login ever
-    // migrates the legacy shop into that tenant) and a session token is
-    // issued exactly like the PIN login. Without a Google Client ID this
-    // fails closed with 503.
+    // ---- Google login (owner + customer) ----
+    // POST /api/auth/google {idToken, role} -> session token. The ID token
+    // is verified server-side against Google's JWKS (RS256, iss, aud, exp).
+    // role 'owner': the tenant is found-or-created (first login ever
+    // migrates the legacy shop into that tenant) and an owner session is
+    // issued. role 'customer': the request must also carry the table token
+    // of the shop the customer is sitting at; the customer record is
+    // found-or-created inside THAT tenant's store and a customer session is
+    // issued — it can never open the owner console or touch owner data.
+    // Without a Google Client ID this fails closed with 503.
     if (p === '/api/auth/google' && method === 'POST') {
       if (!googleClientId()) return sendJson(res, 503, { error: 'Google login not configured' });
       const ip = ownerClientIp(req);
       if (failCount(googleFails, ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
       const b = await readBody(req);
+      if (b.role !== 'owner' && b.role !== 'customer') return sendJson(res, 400, { error: 'role must be owner or customer' });
       let claims;
       try {
         claims = await verifyGoogleIdToken(b.idToken);
@@ -587,9 +606,65 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: 'Google sign-in failed: ' + e.message });
       }
       googleFails.delete(ip);
-      const rec = ensureTenant(claims.sub, claims.email, claims.name);
-      const token = issueOwnerSession(claims.sub, 'google');
-      return sendJson(res, 200, { ok: true, token, tenant: { shopName: rec.shopName, email: rec.email, name: rec.name } });
+      if (b.role === 'owner') {
+        const rec = ensureTenant(claims.sub, claims.email, claims.name);
+        const token = issueOwnerSession(claims.sub, 'google', 'owner');
+        return sendJson(res, 200, { ok: true, token, tenant: { shopName: rec.shopName, email: rec.email, name: rec.name } });
+      }
+      // customer: bind to the shop of the table link they opened
+      const found = resolveTableToken(b.token);
+      if (!found || !found.sub) return sendJson(res, 400, { error: 'Open the menu from your table QR link first, then log in.' });
+      const store = storeForSub(found.sub);
+      const map = custMap(store.data);
+      let cust = map[claims.sub];
+      if (!cust) {
+        cust = { name: claims.name || claims.email, email: claims.email, photo: claims.picture || '', points: 0, orders: [], createdAt: new Date().toISOString(), settings: { displayName: '', vegOnly: false } };
+        map[claims.sub] = cust;
+      } else {
+        cust.name = claims.name || cust.name;
+        cust.email = claims.email;
+        cust.photo = claims.picture || cust.photo;
+      }
+      store.save();
+      const token = issueOwnerSession(found.sub, 'google', 'customer', claims.sub);
+      return sendJson(res, 200, {
+        ok: true, token,
+        tenant: { shopName: shopNameFor(found.sub) },
+        customer: { name: cust.settings.displayName || cust.name, email: cust.email, photo: cust.photo, points: cust.points }
+      });
+    }
+    // ---- Customer profile (role=customer only) ----
+    if (p === '/api/customer/check' && method === 'GET') {
+      const sess = requireCustomer(req, res); if (!sess) return;
+      return sendJson(res, 200, { ok: true, tenant: { shopName: shopNameFor(sess.tenantSub) } });
+    }
+    if (p === '/api/customer/profile' && method === 'GET') {
+      const sess = requireCustomer(req, res); if (!sess) return;
+      const store = storeForSub(sess.tenantSub);
+      const cust = custMap(store.data)[sess.customerSub];
+      if (!cust) return sendJson(res, 404, { error: 'customer not found' });
+      const byNo = new Map((store.data.orders || []).map(o => [o.orderNo, o]));
+      const orders = (cust.orders || []).slice(0, 50).map(no => {
+        const o = byNo.get(no);
+        return o ? { orderNo: o.orderNo, total: o.total, status: o.status, date: o.createdAt } : { orderNo: no, total: null, status: 'unknown', date: null };
+      });
+      return sendJson(res, 200, {
+        name: (cust.settings && cust.settings.displayName) || cust.name,
+        email: cust.email, photo: cust.photo, points: cust.points || 0,
+        orders, settings: cust.settings || { displayName: '', vegOnly: false }
+      });
+    }
+    if (p === '/api/customer/settings' && method === 'POST') {
+      const sess = requireCustomer(req, res); if (!sess) return;
+      const store = storeForSub(sess.tenantSub);
+      const cust = custMap(store.data)[sess.customerSub];
+      if (!cust) return sendJson(res, 404, { error: 'customer not found' });
+      const b = await readBody(req);
+      if (!cust.settings) cust.settings = { displayName: '', vegOnly: false };
+      if (b.displayName != null) cust.settings.displayName = String(b.displayName).trim().slice(0, 60);
+      if (b.vegOnly != null) cust.settings.vegOnly = !!b.vegOnly;
+      store.save();
+      return sendJson(res, 200, { ok: true, settings: cust.settings, name: cust.settings.displayName || cust.name });
     }
     // ---- Google login (customer identity only) ----
     // POST /api/auth/customer/google {idToken} verifies the token
@@ -691,7 +766,19 @@ const server = http.createServer(async (req, res) => {
       }
       const gst = Math.round(subtotal * tdb.settings.gstPercent / 100);
       const total = subtotal + gst;
-      const points = Math.floor(subtotal / 100) * tdb.settings.earnPerHundred;
+      // Loyalty points are earned ONLY by a customer logged in with Google
+      // at this shop (points live on their Google account, server-side).
+      // Guests earn no points.
+      const custSess = ownerSessionValid(req);
+      let points = 0;
+      let loyaltyBalance = 0;
+      let custRec = null;
+      if (custSess && custSess.role === 'customer' && custSess.tenantSub === found.sub && custSess.customerSub) {
+        custRec = custMap(tdb)[custSess.customerSub];
+      }
+      if (custRec) {
+        points = Math.floor(subtotal / 100) * tdb.settings.earnPerHundred;
+      }
       const orderNo = tdb.nextOrderNo++;
       const order = {
         orderNo, tableNo, mobile,
@@ -699,9 +786,14 @@ const server = http.createServer(async (req, res) => {
         status: 'new', createdAt: new Date().toISOString()
       };
       tdb.orders.unshift(order);
-      tdb.loyalty[mobile] = (tdb.loyalty[mobile] || 0) + points;
+      if (custRec) {
+        custRec.points = (custRec.points || 0) + points;
+        custRec.orders = custRec.orders || [];
+        custRec.orders.unshift(orderNo);
+        loyaltyBalance = custRec.points;
+      }
       store.save();
-      return sendJson(res, 200, { order, loyaltyBalance: tdb.loyalty[mobile] });
+      return sendJson(res, 200, { order, loyaltyBalance });
     }
     if (p === '/api/orders' && method === 'GET') {
       const sess = requireOwner(req, res); if (!sess) return;

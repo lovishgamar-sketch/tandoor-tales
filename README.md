@@ -38,13 +38,31 @@ live orders, edits the menu and prices, and manages table QR codes.
   same Google login (or the owner PIN as a fallback) — each Google account
   opens its own shop, and the PIN is kept only as a fallback until Google
   login is verified live.
-  - **Google** — Google Identity Services button. Needs a Google OAuth
-    Client ID: put it in `config.js` (`window.APP_CONFIG.GOOGLE_CLIENT_ID`)
-    or set the `GOOGLE_CLIENT_ID` env var on the host (the server serves it
-    from the env var when set). Until a Client ID is configured, the button
-    shows "Google login setup pending" and stays disabled. The ID token is
-    verified server-side (signature, issuer, audience, expiry) — the owner
-    session it issues is bound to that Google account's shop only.
+  - **Google — owner** — Google Identity Services button on the owner login
+    screen. The ID token is verified server-side (signature, issuer,
+    audience, expiry) and the owner session it issues is bound to that
+    Google account's shop only.
+  - **Google — customer** — the same button in the customer menu logs the
+    customer in at the shop of the table link they opened (a customer
+    session, role `customer`). They get a Profile view with their loyalty
+    points at that shop, their order history at that shop, and small
+    settings (display name, veg-only). A customer session can never open
+    the owner console or touch owner data. Loyalty points are earned only
+    by Google-logged-in customers (10 points per ₹100) and are stored
+    server-side per Google account, so they show on every login from any
+    device. Guests order without login and earn no points. Loyalty
+    redemption at checkout is not built yet.
+  - **Google Client ID** — put it in `config.js`
+    (`window.APP_CONFIG.GOOGLE_CLIENT_ID`) or set the `GOOGLE_CLIENT_ID`
+    env var on the host (the server serves it from the env var when set).
+    Until a Client ID is configured, the button shows "Google login setup
+    pending" and stays disabled. The Client ID is public by design; the
+    Client Secret is never needed for this flow and must never be stored.
+    Note: while the OAuth consent screen is in "Testing" status, only the
+    project owner account (and added test users) can sign in — publish the
+    consent screen (or add test users) for other accounts. The consent
+    screen needs a privacy policy link: this repo ships `privacy.html`,
+    served at `/privacy.html`.
   - **Mobile OTP** — enter a 10-digit Indian mobile number, get a 6-digit
     code by SMS, verify. Needs an SMS provider — set ONE on Render:
     `MSG91_API_KEY` (+ optional `MSG91_TEMPLATE_ID`) or `TWILIO_SID` +

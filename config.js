@@ -9,5 +9,5 @@
 // On Render you can also set the GOOGLE_CLIENT_ID env var instead; the
 // server then serves this file with that value filled in.
 window.APP_CONFIG = {
-  GOOGLE_CLIENT_ID: ''
+  GOOGLE_CLIENT_ID: '509746185436-979ek8mmt9d7raha3m0ef0jinj7b20bo.apps.googleusercontent.com'
 };

@@ -96,6 +96,7 @@
       <div class="big">📷</div>
       <h2>Scan the QR on your table</h2>
       <p class="muted">Every table has its own QR code. Scan it with your phone camera and this menu will open for your table — no app download needed.</p>
+      <p class="muted" style="margin-top:16px"><a href="privacy.html">Privacy Policy</a></p>
     </div>
   </section>
 
@@ -109,6 +110,7 @@
 
   <section id="view-customer" class="hidden"></section>
   <section id="view-owner" class="hidden"></section>
+  <section id="view-profile" class="hidden"></section>
 
 </main>
 
@@ -346,16 +348,34 @@ let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
 // is kept in localStorage and sent as a Bearer token on owner API calls.
 let OWNER_TOKEN = null;
 try { OWNER_TOKEN = localStorage.getItem('tt_owner_token') || null; } catch (e) { OWNER_TOKEN = null; }
+/* ---------- Customer Google session ---------- */
+// A customer logged in with Google at a shop gets a customer session token
+// (role=customer, bound to that shop). It can load their profile/points and
+// earn points on orders — it can NEVER open the owner console or touch
+// owner data. Guests have no token and earn no points.
+let CUSTOMER_TOKEN = null;
+try { CUSTOMER_TOKEN = localStorage.getItem('tt_customer_token') || null; } catch (e) { CUSTOMER_TOKEN = null; }
 function ownerAuthHeaders() { return OWNER_TOKEN ? { 'Authorization': 'Bearer ' + OWNER_TOKEN } : {}; }
+function custAuthHeaders() { return CUSTOMER_TOKEN ? { 'Authorization': 'Bearer ' + CUSTOMER_TOKEN } : {}; }
 function ownerLogout() {
   OWNER_TOKEN = null;
   TENANT = null;
   try { localStorage.removeItem('tt_owner_token'); } catch (e) {}
 }
+function customerLogout() {
+  CUSTOMER_TOKEN = null;
+  try { localStorage.removeItem('tt_customer_token'); } catch (e) {}
+}
 
 async function api(path, opts) {
-  const headers = Object.assign({ 'Content-Type': 'application/json' }, ownerAuthHeaders());
-  const r = await fetch(path, Object.assign({ headers }, opts || {}));
+  const o = Object.assign({}, opts || {});
+  // auth: 'owner' (default) sends the owner session, 'customer' sends the
+  // customer session, 'none' sends no session (e.g. public endpoints).
+  const auth = o.auth || 'owner';
+  delete o.auth;
+  const authHeaders = auth === 'customer' ? custAuthHeaders() : (auth === 'none' ? {} : ownerAuthHeaders());
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, authHeaders);
+  const r = await fetch(path, Object.assign({ headers }, o));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
   return j;
@@ -397,7 +417,7 @@ function dishById(id) { return MENU.find(d => d.id === Number(id)); }
 function tableLink(token) { return BASE_URL + '/#t-' + token; }
 
 function show(id) {
-  for (const v of ['view-notice', 'view-invalid', 'view-customer', 'view-owner']) $('#' + v).classList.add('hidden');
+  for (const v of ['view-notice', 'view-invalid', 'view-customer', 'view-owner', 'view-profile']) $('#' + v).classList.add('hidden');
   $('#' + id).classList.remove('hidden');
   $('#mainWrap').classList.toggle('wide', id === 'view-owner');
   $('#topbarInner').classList.toggle('wide', id === 'view-owner');
@@ -415,8 +435,14 @@ function renderAuth() {
     const label = IDENTITY.method === 'google'
       ? ('👤 ' + (IDENTITY.name || IDENTITY.email))
       : ('📱 +91 ' + IDENTITY.mobile);
-    html += '<span class="auth-id" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</span>' +
-      '<button class="btn ghost small" onclick="logout()">Logout</button>';
+    // A Google-logged-in customer taps their name to open their Profile
+    // (points, order history, settings). A mobile login is just a label.
+    if (IDENTITY.method === 'google' && CUSTOMER_TOKEN) {
+      html += '<button class="btn ghost small" onclick="location.hash=\'#profile\'" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</button>';
+    } else {
+      html += '<span class="auth-id" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</span>';
+    }
+    html += '<button class="btn ghost small" onclick="logout()">Logout</button>';
   } else {
     html += '<button class="btn small" onclick="openLogin()">Login</button>';
   }
@@ -431,11 +457,19 @@ function setIdentity(id) {
 function logout() {
   IDENTITY = null;
   try { localStorage.removeItem('tt_identity'); } catch (e) {}
+  customerLogout();
   LOYALTY = 0;
   renderAuth();
   if (!$('#view-customer').classList.contains('hidden')) renderCustomer();
 }
 async function loadLoyalty() {
+  // Google-logged-in customers: points live on their Google account at this
+  // shop (server-side). Mobile logins use the per-mobile balance.
+  if (CUSTOMER_TOKEN) {
+    try { const j = await api('/api/customer/profile', { auth: 'customer' }); LOYALTY = j.points || 0; if (j.settings) vegOnly = !!j.settings.vegOnly; } catch (e) {}
+    renderAuth();
+    return;
+  }
   if (!IDENTITY || !IDENTITY.mobile || !TOKEN) return;
   try { const j = await api('/api/loyalty?mobile=' + encodeURIComponent(IDENTITY.mobile) + '&token=' + encodeURIComponent(TOKEN)); LOYALTY = j.points || 0; } catch (e) {}
   renderAuth();
@@ -454,15 +488,29 @@ function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidd
 /* Google sign-in (Google Identity Services). The Client ID comes from
    window.APP_CONFIG.GOOGLE_CLIENT_ID (config.js). If it is empty, the button
    stays disabled with an honest "setup pending" note — login is never faked.
-   The ID token is verified SERVER-side (/api/auth/customer/google): the
-   customer login returns only a verified identity — no session token and
-   no tenant — so it can never open the owner console. */
+   The ID token is verified SERVER-side (/api/auth/google). From the customer
+   menu this creates a CUSTOMER session (role=customer) bound to the shop of
+   the table link: it can load the customer's profile/points and earn points
+   on orders, but it can never open the owner console or touch owner data.
+   Customer login needs a table link — without one there is no shop to bind
+   to, so the button asks the user to open the menu from their table's QR
+   code first. (The old verify-only endpoint /api/auth/customer/google still
+   exists on the server but is no longer used by this client.) */
 function googleClientId() { return (window.APP_CONFIG && window.APP_CONFIG.GOOGLE_CLIENT_ID) || ''; }
 async function handleGoogleCredential(resp) {
   const msg = $('#googleMsg');
+  if (!TOKEN) {
+    if (msg) msg.innerHTML = '<div class="err">Please open the menu from your table\u2019s QR code first, then log in — your profile and points belong to that restaurant.</div>';
+    return;
+  }
   try {
-    const j = await api('/api/auth/customer/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential }) });
-    setIdentity({ method: 'google', name: j.name || j.email, email: j.email, picture: j.picture || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
+    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential, role: 'customer', token: TOKEN }) });
+    CUSTOMER_TOKEN = j.token;
+    try { localStorage.setItem('tt_customer_token', CUSTOMER_TOKEN); } catch (e) {}
+    const c = j.customer || {};
+    setIdentity({ method: 'google', name: c.name || c.email, email: c.email, picture: c.photo || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
+    LOYALTY = c.points || 0;
+    await loadLoyalty();
     closeLogin();
   } catch (e) {
     if (msg) msg.innerHTML = '<div class="err">' + esc(e.message || 'Google sign-in failed. Please try again.') + '</div>';
@@ -563,6 +611,16 @@ async function installApp() {
 async function route() {
   const h = location.hash || '';
   if (h === '#owner') { setTopRight('<a class="btn ghost small" href="#">Customer menu</a>'); show('view-owner'); renderOwner(); return; }
+  if (h === '#profile') {
+    // A customer session opens only the customer profile view — never the
+    // owner console. Without a customer session this is just the notice.
+    if (!CUSTOMER_TOKEN) { setTopRight(''); show('view-notice'); return; }
+    const back = TOKEN ? '#t-' + TOKEN : '#';
+    setTopRight('<a class="btn ghost small" href="' + back + '">← Back to menu</a>');
+    show('view-profile');
+    loadProfile();
+    return;
+  }
   if (h.startsWith('#t-')) {
     TOKEN = h.slice(3);
     try {
@@ -710,12 +768,74 @@ async function placeOrder() {
   const t = cartTotals();
   if (!t.count) return fail('Your cart is empty.');
   try {
-    const j = await api('/api/order', { method: 'POST', body: JSON.stringify({ token: TOKEN, mobile, items: t.lines.map(l => ({ id: l.id, qty: l.qty })) }) });
+    const j = await api('/api/order', { method: 'POST', auth: 'customer', body: JSON.stringify({ token: TOKEN, mobile, items: t.lines.map(l => ({ id: l.id, qty: l.qty })) }) });
     LOYALTY = j.loyaltyBalance || 0;
     LAST_ORDER = j.order;
     CART.clear();
     renderCustomer();
   } catch (e) { fail(e.message); }
+}
+
+/* ---------- Customer profile ---------- */
+// Profile view (points, order history, settings) for a Google-logged-in
+// customer at one shop. It never renders the owner console.
+async function loadProfile() {
+  const el = $('#view-profile');
+  if (!CUSTOMER_TOKEN) { show('view-notice'); return; }
+  el.innerHTML = '<div class="notice"><p class="muted">Loading your profile…</p></div>';
+  try {
+    const chk = await api('/api/customer/check', { auth: 'customer' });
+    const p = await api('/api/customer/profile', { auth: 'customer' });
+    if (chk.tenant && chk.tenant.shopName) SHOP_NAME = chk.tenant.shopName;
+    LOYALTY = p.points || 0;
+    if (p.settings) vegOnly = !!p.settings.vegOnly;
+    renderProfile(p);
+    renderAuth();
+  } catch (e) {
+    if (String(e.message).indexOf('login required') !== -1 || String(e.message).indexOf('401') !== -1) {
+      customerLogout();
+      el.innerHTML = '<div class="notice"><div class="big">🔒</div><h2>Please log in</h2><p class="muted">Your session expired. Open the menu from your table’s QR code and log in again.</p></div>';
+      renderAuth();
+    } else {
+      el.innerHTML = '<div class="notice"><div class="err">' + esc(e.message) + '</div></div>';
+    }
+  }
+}
+function renderProfile(p) {
+  const el = $('#view-profile');
+  const s = p.settings || { displayName: '', vegOnly: false };
+  const orders = (p.orders || []).map(o =>
+    '<div class="row" style="justify-content:space-between;border-bottom:1px solid #eee;padding:8px 0">' +
+    '<span><b>#' + o.orderNo + '</b> · ' + esc(o.date ? new Date(o.date).toLocaleString() : '') + '</span>' +
+    '<span>' + esc(o.status || '') + (o.total != null ? ' · ₹' + o.total : '') + '</span></div>'
+  ).join('') || '<p class="muted">No orders yet at this restaurant.</p>';
+  el.innerHTML =
+    '<h2>' + esc(SHOP_NAME || 'Your profile') + '</h2>' +
+    '<div class="card"><div class="row">' +
+    (p.photo ? '<img src="' + esc(p.photo) + '" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover">' : '<div class="big">👤</div>') +
+    '<div><div style="font-weight:700;font-size:17px">' + esc(p.name || '') + '</div><div class="muted">' + esc(p.email || '') + '</div></div></div>' +
+    '<div style="margin-top:14px;font-size:28px;font-weight:800">' + (p.points || 0) + ' <span style="font-size:14px;font-weight:600">loyalty points</span></div>' +
+    '<p class="muted" style="margin:4px 0 0">You earn ' + (SETTINGS.earnPerHundred || 10) + ' points per ₹100 spent at this restaurant. Points are saved to your Google account, so they show on every device.</p></div>' +
+    '<h3 style="margin-top:20px">Your orders here</h3><div class="card">' + orders + '</div>' +
+    '<h3 style="margin-top:20px">Settings</h3><div class="card">' +
+    '<label>Display name</label><input id="custDisplayName" type="text" maxlength="60" value="' + esc(s.displayName || '') + '" placeholder="' + esc(p.name || '') + '" style="width:100%;padding:10px;border:1px solid #ddd;border-radius:8px;margin:6px 0 12px">' +
+    '<label style="display:flex;gap:8px;align-items:center"><input id="custVegOnly" type="checkbox"' + (s.vegOnly ? ' checked' : '') + '> Show veg dishes only</label>' +
+    '<div class="row" style="margin-top:14px"><button class="btn" onclick="saveCustomerSettings()">Save settings</button><span id="custSettingsMsg" class="muted"></span></div></div>' +
+    '<div class="row" style="margin-top:16px"><button class="btn ghost" onclick="logout();location.hash=(TOKEN?\'#t-\'+TOKEN:\'#\')">Logout</button><a class="btn ghost" href="privacy.html">Privacy Policy</a></div>';
+}
+async function saveCustomerSettings() {
+  const msg = $('#custSettingsMsg');
+  const displayName = ($('#custDisplayName') ? $('#custDisplayName').value : '').trim();
+  const veg = !!($('#custVegOnly') && $('#custVegOnly').checked);
+  if (msg) msg.textContent = 'Saving…';
+  try {
+    const j = await api('/api/customer/settings', { method: 'POST', auth: 'customer', body: JSON.stringify({ displayName, vegOnly: veg }) });
+    vegOnly = !!(j.settings && j.settings.vegOnly); // applies to the menu filter
+    if (msg) msg.textContent = 'Saved.';
+    if (IDENTITY) setIdentity({ method: 'google', name: j.name || IDENTITY.name || '', email: IDENTITY.email || '', picture: IDENTITY.picture || '', mobile: IDENTITY.mobile || '' });
+  } catch (e) {
+    if (msg) msg.textContent = e.message;
+  }
 }
 
 /* ---------- Owner ---------- */
@@ -796,7 +916,7 @@ async function handleOwnerGoogleCredential(resp) {
   const msg = $('#ownerGoogleMsg');
   if (msg) msg.innerHTML = '<p class="muted">Signing in…</p>';
   try {
-    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential }) });
+    const j = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp && resp.credential, role: 'owner' }) });
     OWNER_TOKEN = j.token;
     try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
     TENANT = j.tenant || null;
@@ -972,6 +1092,10 @@ async function poll() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   await loadConfig();
+  // Drop a stale customer session before anything else uses it.
+  if (CUSTOMER_TOKEN) {
+    try { await api('/api/customer/check', { auth: 'customer' }); } catch (e) { customerLogout(); }
+  }
   await loadMenu();
   await loadSettings();
   await loadOrders();
