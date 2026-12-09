@@ -96,7 +96,6 @@
       <div class="big">📷</div>
       <h2>Scan the QR on your table</h2>
       <p class="muted">Every table has its own QR code. Scan it with your phone camera and this menu will open for your table — no app download needed.</p>
-      <p><a href="#owner">Open the owner app →</a></p>
     </div>
   </section>
 
@@ -105,7 +104,6 @@
       <div class="big">🔗</div>
       <h2>This table link is not valid</h2>
       <p class="muted">This link may have been replaced. Please scan the QR code on your table again.</p>
-      <p><a href="#owner">Open the owner app →</a></p>
     </div>
   </section>
 
@@ -339,8 +337,21 @@ let deferredInstallPrompt = null;
 let otpStep = 'mobile', otpMobile = '';
 let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
 
+/* ---------- Owner PIN session ---------- */
+// The owner console (#owner) is locked behind a 6-digit owner PIN. The PIN is
+// never stored here — the server checks it and returns a session token, which
+// is kept in localStorage and sent as a Bearer token on owner API calls.
+let OWNER_TOKEN = null;
+try { OWNER_TOKEN = localStorage.getItem('tt_owner_token') || null; } catch (e) { OWNER_TOKEN = null; }
+function ownerAuthHeaders() { return OWNER_TOKEN ? { 'Authorization': 'Bearer ' + OWNER_TOKEN } : {}; }
+function ownerLogout() {
+  OWNER_TOKEN = null;
+  try { localStorage.removeItem('tt_owner_token'); } catch (e) {}
+}
+
 async function api(path, opts) {
-  const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, ownerAuthHeaders());
+  const r = await fetch(path, Object.assign({ headers }, opts || {}));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
   return j;
@@ -548,7 +559,7 @@ async function route() {
   }
   TOKEN = null; TABLE_NO = null;
   if (STATIC_MODE) { setTopRight(''); show('view-customer'); renderCustomer(); return; }
-  setTopRight('<a class="btn ghost small" href="#owner">Owner app</a>');
+  setTopRight('');
   show('view-notice');
 }
 window.addEventListener('hashchange', route);
@@ -682,8 +693,19 @@ async function placeOrder() {
 }
 
 /* ---------- Owner ---------- */
-function renderOwner() {
+async function renderOwner() {
   const el = $('#view-owner');
+  // Gate: the owner console opens only with a valid owner session. Without
+  // one, only the PIN login screen is shown — never the console itself.
+  let ok = false;
+  if (OWNER_TOKEN) {
+    try { await api('/api/auth/owner/check'); ok = true; } catch (e) { ok = false; }
+  }
+  if (!ok) { ownerLogout(); renderOwnerLogin(); return; }
+  // Load the owner data with the session token, then render the console.
+  try {
+    await loadMenu(); await loadSettings(); await loadOrders(); await loadLinks();
+  } catch (e) { ownerLogout(); renderOwnerLogin('Could not load the owner console. Please log in again.'); return; }
   const tabs = [['menu', 'Menu'], ['orders', 'Orders'], ['settings', 'Settings'], ['qr', 'Table QR codes']];
   let html = '<div class="card"><h2 style="margin:0 0 4px">Owner app</h2>' +
     '<p class="muted" style="margin:0">Changes here update the customer website live within seconds. <a href="#">View customer menu →</a></p></div>' +
@@ -691,6 +713,36 @@ function renderOwner() {
     '<div id="ownerBody"></div>';
   el.innerHTML = html;
   renderOwnerTab();
+}
+function renderOwnerLogin(msg) {
+  const el = $('#view-owner');
+  el.innerHTML = '<div class="card" style="max-width:420px;margin:40px auto;text-align:center">' +
+    '<div style="font-size:44px">🔒</div><h2 style="margin:8px 0 4px">Owner login</h2>' +
+    '<p class="muted">Enter your 6-digit owner PIN to open the owner console.</p>' +
+    (msg ? '<div class="err">' + esc(msg) + '</div>' : '') +
+    '<div id="ownerLoginMsg"></div>' +
+    '<input id="ownerPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit PIN" autocomplete="off" style="text-align:center;font-size:20px;letter-spacing:8px">' +
+    '<div style="margin-top:12px"><button class="btn" style="width:100%" onclick="ownerLogin()">Log in</button></div>' +
+    '<p class="muted" style="margin-top:12px"><a href="#">← Back to customer menu</a></p></div>';
+  const pin = $('#ownerPin');
+  if (pin) {
+    pin.focus();
+    pin.addEventListener('keydown', e => { if (e.key === 'Enter') ownerLogin(); });
+  }
+}
+async function ownerLogin() {
+  const pin = ($('#ownerPin') ? $('#ownerPin').value : '').replace(/\D/g, '');
+  const msgEl = $('#ownerLoginMsg');
+  if (pin.length !== 6) { if (msgEl) msgEl.innerHTML = '<div class="err">Please enter the 6-digit owner PIN.</div>'; return; }
+  if (msgEl) msgEl.innerHTML = '<p class="muted">Checking…</p>';
+  try {
+    const j = await api('/api/auth/owner', { method: 'POST', body: JSON.stringify({ key: pin }) });
+    OWNER_TOKEN = j.token;
+    try { localStorage.setItem('tt_owner_token', OWNER_TOKEN); } catch (e) {}
+    renderOwner();
+  } catch (e) {
+    if (msgEl) msgEl.innerHTML = '<div class="err">' + esc(e.message || 'Login failed. Please try again.') + '</div>';
+  }
 }
 function renderOwnerTab() {
   const body = $('#ownerBody');
@@ -823,7 +875,10 @@ let pollTimer = null;
 async function poll() {
   try {
     await loadMenu();
-    if (location.hash === '#owner' && ownerTab === 'orders') { await loadOrders(); renderOwnerTab(); }
+    if (location.hash === '#owner' && ownerTab === 'orders') {
+      try { await loadOrders(); renderOwnerTab(); }
+      catch (e) { if (String(e.message).indexOf('owner login required') !== -1) renderOwner(); }
+    }
     else if (location.hash.startsWith('#t-')) {
       // re-render customer view if visible (keeps prices/freshness live; cart lines re-price from fresh menu)
       if (!$('#view-customer').classList.contains('hidden') && !LAST_ORDER) renderCustomer();

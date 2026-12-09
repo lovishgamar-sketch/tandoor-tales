@@ -18,6 +18,7 @@ function loadDb() {
   // On a fresh persistent volume DATA_DIR may be empty: seed it from the
   // bundled data.json shipped in the repo instead of crashing on startup.
   if (!fs.existsSync(DATA_FILE)) {
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
     const bundled = path.join(DIR, 'data.json');
     if (bundled !== DATA_FILE && fs.existsSync(bundled)) {
       fs.copyFileSync(bundled, DATA_FILE);
@@ -92,6 +93,50 @@ function resolveToken(token) {
   if (!token || typeof token !== 'string') return null;
   const link = db.tableLinks.find(l => l.token === token && l.active);
   return link ? link.tableNo : null;
+}
+
+// ---- Owner PIN auth (server-side) ----
+// The owner console is locked behind a 6-digit owner PIN (OWNER_KEY env var).
+// A successful login issues a random session token; only its SHA-256 hash is
+// kept in memory (30-day expiry). Without OWNER_KEY set, owner login is
+// refused outright (fail closed) — the console can never open without a key.
+const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const OWNER_MAX_FAILS = 5;
+const OWNER_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const ownerSessions = new Map(); // sha256(session token) -> expiresAt (epoch ms)
+const ownerFails = new Map();    // client IP -> [epoch ms of failed attempts]
+
+function ownerKeyConfigured() { return !!(process.env.OWNER_KEY || '').trim(); }
+function ownerClientIp(req) {
+  const fwd = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+function ownerKeyMatches(submitted) {
+  const expected = (process.env.OWNER_KEY || '').trim();
+  if (!expected) return false;
+  const a = Buffer.from(String(submitted || ''));
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+function ownerSessionValid(req) {
+  const m = (req.headers.authorization || '').trim().match(/^Bearer\s+(.+)$/i);
+  if (!m) return false;
+  const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
+  const exp = ownerSessions.get(hash);
+  if (!exp) return false;
+  if (Date.now() > exp) { ownerSessions.delete(hash); return false; }
+  return true;
+}
+function requireOwner(req, res) {
+  if (!ownerSessionValid(req)) { sendJson(res, 401, { error: 'owner login required' }); return false; }
+  return true;
+}
+function ownerFailCount(ip) {
+  const now = Date.now();
+  const arr = (ownerFails.get(ip) || []).filter(t => now - t < OWNER_FAIL_WINDOW_MS);
+  ownerFails.set(ip, arr);
+  return arr.length;
 }
 
 // ---- Mobile OTP helpers (zero dependencies; Node https only) ----
@@ -197,9 +242,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { dishes: db.dishes });
     }
     if (p === '/api/settings' && method === 'GET') {
+      if (!requireOwner(req, res)) return;
       return sendJson(res, 200, db.settings);
     }
     if (p === '/api/settings' && method === 'POST') {
+      if (!requireOwner(req, res)) return;
       const b = await readBody(req);
       if (b.gstPercent != null) db.settings.gstPercent = Math.max(0, Math.min(28, Number(b.gstPercent) || 0));
       if (b.earnPerHundred != null) db.settings.earnPerHundred = Math.max(0, Number(b.earnPerHundred) || 0);
@@ -223,10 +270,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { tableNo });
     }
     if (p === '/api/table-links' && method === 'GET') {
+      if (!requireOwner(req, res)) return;
       return sendJson(res, 200, { links: db.tableLinks });
     }
     const regen = p.match(/^\/api\/table-links\/(\d+)\/regenerate$/);
     if (regen && method === 'POST') {
+      if (!requireOwner(req, res)) return;
       const tableNo = Number(regen[1]);
       const link = db.tableLinks.find(l => l.tableNo === tableNo);
       if (!link) return sendJson(res, 404, { error: 'table not found' });
@@ -234,6 +283,29 @@ const server = http.createServer(async (req, res) => {
       link.active = true;
       saveDb();
       return sendJson(res, 200, { tableNo, token: link.token });
+    }
+    // ---- Owner PIN login ----
+    // POST /api/auth/owner {key} -> {ok:true, token} on success. The PIN is
+    // compared timing-safe against OWNER_KEY; failed attempts are rate-limited
+    // (max 5 per 15 minutes per IP). Without OWNER_KEY configured this fails
+    // closed with 503 — owner access is never granted without a key.
+    if (p === '/api/auth/owner' && method === 'POST') {
+      if (!ownerKeyConfigured()) return sendJson(res, 503, { error: 'owner login not configured' });
+      const ip = ownerClientIp(req);
+      if (ownerFailCount(ip) >= OWNER_MAX_FAILS) return sendJson(res, 429, { error: 'Too many attempts. Try again later.' });
+      const b = await readBody(req);
+      if (!ownerKeyMatches(b.key)) {
+        ownerFails.set(ip, [...(ownerFails.get(ip) || []), Date.now()]);
+        return sendJson(res, 401, { error: 'Wrong owner PIN.' });
+      }
+      ownerFails.delete(ip);
+      const token = crypto.randomBytes(32).toString('hex');
+      ownerSessions.set(crypto.createHash('sha256').update(token).digest('hex'), Date.now() + OWNER_SESSION_TTL_MS);
+      return sendJson(res, 200, { ok: true, token });
+    }
+    if (p === '/api/auth/owner/check' && method === 'GET') {
+      if (!ownerSessionValid(req)) return sendJson(res, 401, { error: 'owner login required' });
+      return sendJson(res, 200, { ok: true });
     }
     // ---- Login: mobile OTP (real SMS providers only — never a fake/demo OTP) ----
     // Provider selection (env vars, set on Render dashboard; never committed):
@@ -330,10 +402,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { order, loyaltyBalance: db.loyalty[mobile] });
     }
     if (p === '/api/orders' && method === 'GET') {
+      if (!requireOwner(req, res)) return;
       return sendJson(res, 200, { orders: db.orders });
     }
     const statusMatch = p.match(/^\/api\/orders\/(\d+)\/status$/);
     if (statusMatch && method === 'POST') {
+      if (!requireOwner(req, res)) return;
       const b = await readBody(req);
       const order = db.orders.find(o => o.orderNo === Number(statusMatch[1]));
       if (!order) return sendJson(res, 404, { error: 'order not found' });
@@ -347,6 +421,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { mobile, points: db.loyalty[mobile] || 0 });
     }
     if (p === '/api/dishes' && method === 'POST') {
+      if (!requireOwner(req, res)) return;
       const b = await readBody(req);
       const name = String(b.name || '').trim();
       const price = Number(b.price);
@@ -364,6 +439,7 @@ const server = http.createServer(async (req, res) => {
     }
     const dishMatch = p.match(/^\/api\/dishes\/(\d+)$/);
     if (dishMatch && method === 'PATCH') {
+      if (!requireOwner(req, res)) return;
       const b = await readBody(req);
       const dish = db.dishes.find(d => d.id === Number(dishMatch[1]));
       if (!dish) return sendJson(res, 404, { error: 'dish not found' });
@@ -378,6 +454,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { dish });
     }
     if (dishMatch && method === 'DELETE') {
+      if (!requireOwner(req, res)) return;
       const idx = db.dishes.findIndex(d => d.id === Number(dishMatch[1]));
       if (idx < 0) return sendJson(res, 404, { error: 'dish not found' });
       const removed = db.dishes.splice(idx, 1)[0];
