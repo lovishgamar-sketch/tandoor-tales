@@ -3,6 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Order from your table — Tandoor Tales restaurant menu, live orders and loyalty.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Tandoor Tales">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <title>Tandoor Tales — Order from your table</title>
 <style>
   * { box-sizing: border-box; }
@@ -61,6 +72,12 @@
   .err { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
   .ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; margin: 10px 0; }
   .hidden { display: none !important; }
+  .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 24px 12px; }
+  .modal { background: #fff; border-radius: 14px; max-width: 420px; width: 100%; padding: 20px; max-height: calc(100vh - 48px); overflow-y: auto; }
+  .modal h2 { margin: 0 0 4px; }
+  .divider { display: flex; align-items: center; gap: 10px; color: #999; font-size: 12px; margin: 18px 0; }
+  .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #e5e5e5; }
+  .auth-id { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
   @media (max-width: 560px) { .topbar-inner { padding: 10px 12px; } .wrap { padding: 12px; } }
 </style>
 </head>
@@ -69,6 +86,7 @@
   <div class="topbar-inner" id="topbarInner">
     <div class="brand">Tandoor Tales<small>Order from your table</small></div>
     <div class="row" id="topRight"></div>
+    <div class="row" id="authArea"></div>
   </div>
 </header>
 <main class="wrap" id="mainWrap">
@@ -95,6 +113,22 @@
   <section id="view-owner" class="hidden"></section>
 
 </main>
+
+<!-- Login modal (hidden until opened; login is optional — guest ordering works) -->
+<div id="loginModal" class="modal-back hidden" onclick="if(event.target===this)closeLogin()">
+  <div class="modal">
+    <div class="row" style="justify-content:space-between"><h2>Login</h2><button class="btn ghost small" onclick="closeLogin()">✕ Close</button></div>
+    <p class="muted" style="margin:4px 0 0">Login is optional — you can still order as a guest from your table link. Login saves your details for faster checkout and tracks your loyalty points.</p>
+    <div style="margin-top:16px">
+      <div id="googleBtn"></div>
+      <div id="googleMsg"></div>
+    </div>
+    <div class="divider">or</div>
+    <div id="otpArea"></div>
+    <div id="otpMsg"></div>
+  </div>
+</div>
+
 <script>
 'use strict';
 
@@ -299,6 +333,10 @@ let MENU = [], SETTINGS = { gstPercent: 5, earnPerHundred: 10, redeemBlockPoints
 let STATIC_MODE = false; // true on static hosting (e.g. GitHub Pages): menu from menu.json, ordering disabled
 let BASE_URL = location.origin, TOKEN = null, TABLE_NO = null;
 let CART = new Map(), ORDERS = [], LINKS = [], LAST_ORDER = null, LOYALTY = 0;
+let IDENTITY = null; // { method: 'google'|'mobile', name, email, mobile, picture } — saved in localStorage
+try { IDENTITY = JSON.parse(localStorage.getItem('tt_identity') || 'null'); } catch (e) { IDENTITY = null; }
+let deferredInstallPrompt = null;
+let otpStep = 'mobile', otpMobile = '';
 let searchQ = '', vegOnly = false, catFilter = '', ownerTab = 'menu';
 
 async function api(path, opts) {
@@ -330,6 +368,163 @@ function show(id) {
   $('#topbarInner').classList.toggle('wide', id === 'view-owner');
 }
 function setTopRight(html) { $('#topRight').innerHTML = html; }
+
+/* ---------- Login + installable app (PWA) ---------- */
+function renderAuth() {
+  const area = $('#authArea'); if (!area) return;
+  const installed = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+  let html = '';
+  if (!installed && deferredInstallPrompt) html += '<button class="btn ghost small" onclick="installApp()">📲 Install app</button>';
+  if (STATIC_MODE) { area.innerHTML = html; return; } // login needs the live server
+  if (IDENTITY) {
+    const label = IDENTITY.method === 'google'
+      ? ('👤 ' + (IDENTITY.name || IDENTITY.email))
+      : ('📱 +91 ' + IDENTITY.mobile);
+    html += '<span class="auth-id" title="' + esc(IDENTITY.email || '') + '">' + esc(label) + (LOYALTY ? ' · ' + LOYALTY + ' pts' : '') + '</span>' +
+      '<button class="btn ghost small" onclick="logout()">Logout</button>';
+  } else {
+    html += '<button class="btn small" onclick="openLogin()">Login</button>';
+  }
+  area.innerHTML = html;
+}
+function setIdentity(id) {
+  IDENTITY = id;
+  try { localStorage.setItem('tt_identity', JSON.stringify(id)); } catch (e) {}
+  renderAuth();
+  if (!$('#view-customer').classList.contains('hidden')) renderCustomer();
+}
+function logout() {
+  IDENTITY = null;
+  try { localStorage.removeItem('tt_identity'); } catch (e) {}
+  LOYALTY = 0;
+  renderAuth();
+  if (!$('#view-customer').classList.contains('hidden')) renderCustomer();
+}
+async function loadLoyalty() {
+  if (!IDENTITY || !IDENTITY.mobile) return;
+  try { const j = await api('/api/loyalty?mobile=' + encodeURIComponent(IDENTITY.mobile)); LOYALTY = j.points || 0; } catch (e) {}
+  renderAuth();
+}
+function openLogin() {
+  if (STATIC_MODE) return;
+  otpStep = 'mobile'; otpMobile = '';
+  const m = $('#loginModal'); if (!m) return;
+  m.classList.remove('hidden');
+  $('#otpMsg').innerHTML = '';
+  renderGoogleButton();
+  renderOtpStep();
+}
+function closeLogin() { const m = $('#loginModal'); if (m) m.classList.add('hidden'); }
+
+/* Google sign-in (Google Identity Services). The Client ID comes from
+   window.APP_CONFIG.GOOGLE_CLIENT_ID (config.js). If it is empty, the button
+   stays disabled with an honest "setup pending" note — login is never faked.
+   NOTE: the ID token is decoded client-side for the display name/email;
+   a production setup should verify it server-side against Google's JWKS. */
+function googleClientId() { return (window.APP_CONFIG && window.APP_CONFIG.GOOGLE_CLIENT_ID) || ''; }
+function decodeJwt(token) {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload));
+  } catch (e) { return null; }
+}
+function handleGoogleCredential(resp) {
+  const data = decodeJwt(resp && resp.credential);
+  if (!data || !data.email) { $('#googleMsg').innerHTML = '<div class="err">Google sign-in failed. Please try again.</div>'; return; }
+  setIdentity({ method: 'google', name: data.name || data.email, email: data.email, picture: data.picture || '', mobile: (IDENTITY && IDENTITY.mobile) || '' });
+  closeLogin();
+}
+function renderGoogleButton() {
+  const box = $('#googleBtn'), msg = $('#googleMsg');
+  if (!box || !msg) return;
+  const cid = googleClientId();
+  if (!cid) {
+    box.innerHTML = '<button class="btn ghost" disabled style="width:100%">Continue with Google</button>';
+    msg.innerHTML = '<p class="muted">Google login setup pending — the owner needs to add the Google OAuth Client ID (see README). Login is optional; you can still order as a guest.</p>';
+    return;
+  }
+  if (!(window.google && google.accounts && google.accounts.id)) {
+    msg.innerHTML = '<p class="muted">Loading Google sign-in…</p>';
+    let tries = 0;
+    const iv = setInterval(() => {
+      tries++;
+      if (window.google && google.accounts && google.accounts.id) { clearInterval(iv); renderGoogleButton(); }
+      else if (tries > 10) { clearInterval(iv); msg.innerHTML = '<div class="err">Could not load Google sign-in. Check your connection and try again.</div>'; }
+    }, 500);
+    return;
+  }
+  msg.innerHTML = '';
+  box.innerHTML = '';
+  try {
+    google.accounts.id.initialize({ client_id: cid, callback: handleGoogleCredential, auto_select: false });
+    google.accounts.id.renderButton(box, { theme: 'outline', size: 'large', width: 320, text: 'continue_with' });
+  } catch (e) {
+    msg.innerHTML = '<div class="err">Could not start Google sign-in. Please try again later.</div>';
+  }
+}
+
+/* Mobile OTP login. The server sends a real SMS via MSG91/Twilio; if no SMS
+   provider is configured it answers 503 and the UI says so honestly — no
+   demo/fake OTP is ever generated or accepted. */
+function renderOtpStep() {
+  const area = $('#otpArea'); if (!area) return;
+  if (otpStep === 'code') {
+    area.innerHTML = '<label>Enter the 6-digit code sent to +91 ' + esc(otpMobile) + '</label>' +
+      '<div class="row"><input id="otpCode" type="tel" inputmode="numeric" placeholder="6-digit code" maxlength="6" style="flex:1"><button class="btn" onclick="verifyOtp()">Verify</button></div>' +
+      '<div class="row" style="margin-top:8px"><button class="btn ghost small" onclick="otpStep=\'mobile\';renderOtpStep()">Change number</button><button class="btn ghost small" onclick="sendOtp()">Resend code</button></div>';
+  } else {
+    area.innerHTML = '<label>Mobile number</label>' +
+      '<div class="row"><input id="otpMobile" type="tel" inputmode="numeric" placeholder="10-digit mobile" maxlength="10" style="flex:1"><button class="btn" onclick="sendOtp()">Send OTP</button></div>' +
+      '<p class="muted">We will text you a 6-digit code. Standard SMS charges may apply.</p>';
+  }
+}
+async function sendOtp() {
+  const err = $('#otpMsg');
+  const input = $('#otpMobile');
+  const mobile = (input ? input.value : otpMobile).replace(/\D/g, '');
+  if (!/^[6-9]\d{9}$/.test(mobile)) { err.innerHTML = '<div class="err">Please enter a valid 10-digit Indian mobile number.</div>'; return; }
+  err.innerHTML = '<p class="muted">Sending code…</p>';
+  try {
+    const j = await api('/api/auth/send-otp', { method: 'POST', body: JSON.stringify({ mobile }) });
+    otpMobile = j.mobile || mobile; otpStep = 'code';
+    err.innerHTML = '';
+    renderOtpStep();
+  } catch (e) {
+    if (String(e.message).indexOf('OTP service not configured') !== -1) {
+      err.innerHTML = '<div class="err">OTP login is not set up yet — the SMS provider is not configured. Please order as a guest from your table link, or ask the restaurant owner to enable OTP login (see README).</div>';
+    } else {
+      err.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+    }
+  }
+}
+async function verifyOtp() {
+  const err = $('#otpMsg');
+  const code = ($('#otpCode') ? $('#otpCode').value : '').replace(/\D/g, '');
+  if (code.length !== 6) { err.innerHTML = '<div class="err">Please enter the 6-digit code.</div>'; return; }
+  err.innerHTML = '<p class="muted">Verifying…</p>';
+  try {
+    const j = await api('/api/auth/verify-otp', { method: 'POST', body: JSON.stringify({ mobile: otpMobile, otp: code }) });
+    setIdentity({ method: 'mobile', mobile: j.mobile, name: '', email: '', picture: '' });
+    await loadLoyalty();
+    closeLogin();
+  } catch (e) { err.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+}
+
+/* Installable app (PWA): the browser fires beforeinstallprompt when the app
+   is installable; the Install button appears in the top bar then. */
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  renderAuth();
+});
+window.addEventListener('appinstalled', () => { deferredInstallPrompt = null; renderAuth(); });
+async function installApp() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  try { await deferredInstallPrompt.userChoice; } catch (e) {}
+  deferredInstallPrompt = null;
+  renderAuth();
+}
 
 async function route() {
   const h = location.hash || '';
@@ -385,6 +580,10 @@ function filteredMenu() {
 }
 function renderCustomer() {
   const el = $('#view-customer');
+  // Preserve a half-typed mobile number across the 5s live re-renders.
+  const typedMobile = ($('#mobile') ? $('#mobile').value : '');
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const notStandalone = !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   if (LAST_ORDER) {
     const o = LAST_ORDER;
     el.innerHTML = '<div class="card ticket">' +
@@ -405,7 +604,8 @@ function renderCustomer() {
   for (const d of list) { (byCat[d.category] = byCat[d.category] || []).push(d); }
   const t = cartTotals();
   let html = '<div class="card"><h2 style="margin:0 0 4px">Tandoor Tales — Menu</h2>' +
-    '<p class="muted" style="margin:0">' + (STATIC_MODE ? 'Menu preview — live ordering needs the full server link. Use the restaurant’s table QR link to place an order.' : 'Table ' + TABLE_NO + ' · Prices include GST at checkout · Live menu — updates automatically') + '</p>' +
+    '<p class="muted" style="margin:0">' + (STATIC_MODE ? 'Menu preview — live ordering and login need the full server link. Use the restaurant’s table QR link to place an order.' : 'Table ' + TABLE_NO + ' · Prices include GST at checkout · Live menu — updates automatically') + '</p>' +
+    ((isIOS && notStandalone) ? '<p class="muted" style="margin:6px 0 0">📲 On iPhone: tap Share → “Add to Home Screen” to install this menu as an app.</p>' : '') +
     '<div class="row wrap" style="margin-top:10px"><input id="q" type="search" placeholder="Search dishes…" value="' + esc(searchQ) + '" style="flex:1;min-width:180px">' +
     '<label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="vegOnly" style="width:auto"' + (vegOnly ? ' checked' : '') + '> Veg only</label></div>' +
     '<div class="row wrap" style="margin-top:8px"><select id="catSel" style="max-width:260px"><option value="">All categories</option>' +
@@ -430,7 +630,7 @@ function renderCustomer() {
       '<div class="muted">Subtotal ' + inr(t.subtotal) + ' + GST ' + inr(t.gst) + '</div>' +
       (STATIC_MODE
         ? '<div class="err" style="margin-top:8px">Live ordering is disabled on this static preview — please use the restaurant’s full server link to place an order.</div>'
-        : '<div class="row" style="margin-top:8px"><input id="mobile" type="tel" placeholder="Mobile number (10 digits)" maxlength="10" style="flex:1"><button class="btn" onclick="placeOrder()">Place order</button></div>') +
+        : '<div class="row" style="margin-top:8px"><input id="mobile" type="tel" placeholder="Mobile number (10 digits)" maxlength="10" value="' + esc(typedMobile || (IDENTITY && IDENTITY.mobile ? IDENTITY.mobile : '')) + '" style="flex:1"><button class="btn" onclick="placeOrder()">Place order</button></div>') +
       '<div id="orderErr"></div></div></div>';
   }
   el.innerHTML = html;
@@ -609,11 +809,18 @@ async function poll() {
   } catch (e) { /* server briefly unreachable — retry next tick */ }
 }
 (async function init() {
+  // Installable app: register the service worker (same-folder scope works
+  // both at the site root and under a sub-path such as GitHub Pages).
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   await loadConfig();
   await loadMenu();
   await loadSettings();
   await loadOrders();
   await loadLinks();
+  await loadLoyalty();
+  renderAuth();
   route();
   pollTimer = setInterval(poll, 5000);
 })();

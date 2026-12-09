@@ -6,3 +6,22 @@ services:
     buildCommand: "echo 'no dependencies to install'"
     startCommand: node server.js
     healthCheckPath: /
+    envVars:
+      # Google login (optional). Set the OAuth Client ID here, or edit
+      # config.js in the repo. Until one is set, the Google button shows
+      # "setup pending" and stays disabled — login is never faked.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Mobile OTP login (optional — pick ONE provider). With neither set,
+      # /api/auth/send-otp answers 503 "OTP service not configured" and the
+      # app says so honestly; no demo/fake OTP is ever accepted.
+      - key: MSG91_API_KEY
+        sync: false
+      - key: MSG91_TEMPLATE_ID
+        sync: false
+      - key: TWILIO_SID
+        sync: false
+      - key: TWILIO_TOKEN
+        sync: false
+      - key: TWILIO_FROM
+        sync: false

@@ -15,6 +15,27 @@ live orders, edits the menu and prices, and manages table QR codes.
   guard. Regenerating a table link kills the old one instantly.
 - **Live sync** — the menu polls every 5s, so owner edits appear within
   seconds with no reload.
+- **Installable app (PWA)** — `manifest.json` + `sw.js` + icons in
+  `icons/`: on Android/Chrome the top bar shows an "Install app" button;
+  on iPhone use Share → "Add to Home Screen". The menu shell and `menu.json`
+  are cached for offline viewing. API calls are never cached, so orders,
+  prices and loyalty always hit the live server.
+- **Login (optional — guest ordering still works)** — a Login button in the
+  top bar offers two real flows, and the logged-in identity is shown in the
+  header and pre-fills checkout:
+  - **Google** — Google Identity Services button. Needs a Google OAuth
+    Client ID: put it in `config.js` (`window.APP_CONFIG.GOOGLE_CLIENT_ID`)
+    or set the `GOOGLE_CLIENT_ID` env var on Render (the server serves it
+    from the env var when set). Until a Client ID is configured, the button
+    shows "Google login setup pending" and stays disabled.
+  - **Mobile OTP** — enter a 10-digit Indian mobile number, get a 6-digit
+    code by SMS, verify. Needs an SMS provider — set ONE on Render:
+    `MSG91_API_KEY` (+ optional `MSG91_TEMPLATE_ID`) or `TWILIO_SID` +
+    `TWILIO_TOKEN` + `TWILIO_FROM`. With no provider configured, the server
+    answers 503 "OTP service not configured" and the app says so honestly —
+    no demo/fake OTP is ever generated or accepted.
+  - On the static GitHub Pages preview, login is hidden (it needs the live
+    server) and ordering stays disabled; the menu still loads from `menu.json`.
 
 ## Run it
 

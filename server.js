@@ -5,6 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const https = require('https');
 
 const DIR = __dirname;
 const DATA_FILE = path.join(DIR, 'data.json');
@@ -85,6 +86,58 @@ function resolveToken(token) {
   return link ? link.tableNo : null;
 }
 
+// ---- Mobile OTP helpers (zero dependencies; Node https only) ----
+const OTP_TTL_MS = 10 * 60 * 1000;        // code valid 10 minutes
+const OTP_RESEND_MS = 60 * 1000;          // at most 1 SMS per minute per mobile
+const OTP_MAX_SENDS_PER_HOUR = 5;
+const OTP_MAX_ATTEMPTS = 5;
+const otpStore = new Map(); // mobile -> { codeHash, expiresAt, attempts, sends: [epoch ms], lastSentAt }
+
+function otpProvider() {
+  if (process.env.MSG91_API_KEY) return 'msg91';
+  if (process.env.TWILIO_SID && process.env.TWILIO_TOKEN && process.env.TWILIO_FROM) return 'twilio';
+  return null;
+}
+function normMobile(m) {
+  const d = String(m || '').replace(/\D/g, '').slice(-10);
+  return /^[6-9]\d{9}$/.test(d) ? d : null;
+}
+function postForm(urlStr, headers, body) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request({
+      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
+      headers: Object.assign({ 'Content-Length': Buffer.byteLength(body) }, headers)
+    }, res => {
+      let data = '';
+      res.on('data', c => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+async function sendOtpSms(provider, mobile, code) {
+  if (provider === 'msg91') {
+    const params = new URLSearchParams({ authkey: process.env.MSG91_API_KEY, mobile: '91' + mobile, otp: code });
+    if (process.env.MSG91_TEMPLATE_ID) params.set('template_id', process.env.MSG91_TEMPLATE_ID);
+    const r = await postForm('https://control.msg91.com/api/v5/otp?' + params.toString(), {}, '');
+    return r.status >= 200 && r.status < 300;
+  }
+  // twilio
+  const auth = Buffer.from(process.env.TWILIO_SID + ':' + process.env.TWILIO_TOKEN).toString('base64');
+  const body = new URLSearchParams({
+    To: '+91' + mobile,
+    From: process.env.TWILIO_FROM,
+    Body: 'Your Tandoor Tales login code is ' + code + '. It expires in 10 minutes.'
+  }).toString();
+  const r = await postForm(
+    'https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(process.env.TWILIO_SID) + '/Messages.json',
+    { 'Authorization': 'Basic ' + auth, 'Content-Type': 'application/x-www-form-urlencoded' }, body);
+  return r.status === 201;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
@@ -97,6 +150,30 @@ const server = http.createServer(async (req, res) => {
       return sendText(res, 200, html, 'text/html; charset=utf-8');
     }
     if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+
+    // ---- PWA + login static assets (whitelisted paths only, no traversal) ----
+    const STATIC_FILES = {
+      '/manifest.json': 'application/manifest+json; charset=utf-8',
+      '/sw.js': 'application/javascript; charset=utf-8',
+      '/menu.json': 'application/json; charset=utf-8'
+    };
+    if (p === '/config.js') {
+      // Prefer the GOOGLE_CLIENT_ID env var (set on Render) over the file.
+      const cid = (process.env.GOOGLE_CLIENT_ID || '').trim();
+      if (cid) {
+        return sendText(res, 200, 'window.APP_CONFIG = { GOOGLE_CLIENT_ID: ' + JSON.stringify(cid) + ' };\n', 'application/javascript; charset=utf-8');
+      }
+      return sendText(res, 200, fs.readFileSync(path.join(DIR, 'config.js'), 'utf8'), 'application/javascript; charset=utf-8');
+    }
+    if (STATIC_FILES[p]) {
+      return sendText(res, 200, fs.readFileSync(path.join(DIR, p.slice(1)), 'utf8'), STATIC_FILES[p]);
+    }
+    const iconMatch = p.match(/^\/icons\/([a-z0-9\-]+\.png)$/);
+    if (iconMatch) {
+      const buf = fs.readFileSync(path.join(DIR, 'icons', iconMatch[1]));
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(buf);
+    }
 
     // ---- API ----
     if (p === '/api/config' && method === 'GET') {
@@ -143,6 +220,67 @@ const server = http.createServer(async (req, res) => {
       link.active = true;
       saveDb();
       return sendJson(res, 200, { tableNo, token: link.token });
+    }
+    // ---- Login: mobile OTP (real SMS providers only — never a fake/demo OTP) ----
+    // Provider selection (env vars, set on Render dashboard; never committed):
+    //   MSG91_API_KEY (+ optional MSG91_TEMPLATE_ID)  -> MSG91 OTP API
+    //   TWILIO_SID + TWILIO_TOKEN + TWILIO_FROM       -> Twilio SMS API
+    // With no provider configured, send-otp answers 503 "OTP service not
+    // configured" and no code is ever generated or accepted.
+    if (p === '/api/auth/config' && method === 'GET') {
+      const provider = otpProvider();
+      return sendJson(res, 200, {
+        googleConfigured: !!(process.env.GOOGLE_CLIENT_ID || '').trim(),
+        otpConfigured: !!provider,
+        otpProvider: provider
+      });
+    }
+    if (p === '/api/auth/send-otp' && method === 'POST') {
+      const b = await readBody(req);
+      const mobile = normMobile(b.mobile);
+      if (!mobile) return sendJson(res, 400, { error: 'Please enter a valid 10-digit Indian mobile number.' });
+      const provider = otpProvider();
+      if (!provider) return sendJson(res, 503, { error: 'OTP service not configured', code: 'OTP_NOT_CONFIGURED' });
+      const now = Date.now();
+      const rec = otpStore.get(mobile) || { sends: [] };
+      rec.sends = (rec.sends || []).filter(t => now - t < 60 * 60 * 1000);
+      if (rec.sends.length >= OTP_MAX_SENDS_PER_HOUR) return sendJson(res, 429, { error: 'Too many OTP requests. Please try again later.' });
+      if (rec.lastSentAt && now - rec.lastSentAt < OTP_RESEND_MS) return sendJson(res, 429, { error: 'Please wait a minute before requesting a new code.' });
+      const code = String(crypto.randomInt(100000, 1000000));
+      try {
+        const ok = await sendOtpSms(provider, mobile, code);
+        if (!ok) return sendJson(res, 502, { error: 'SMS provider failed. Please try again later.' });
+      } catch (e) {
+        return sendJson(res, 502, { error: 'SMS provider failed. Please try again later.' });
+      }
+      rec.codeHash = crypto.createHash('sha256').update(code).digest('hex');
+      rec.expiresAt = now + OTP_TTL_MS;
+      rec.attempts = 0;
+      rec.lastSentAt = now;
+      rec.sends.push(now);
+      otpStore.set(mobile, rec);
+      return sendJson(res, 200, { ok: true, mobile, expiresInSeconds: OTP_TTL_MS / 1000 });
+    }
+    if (p === '/api/auth/verify-otp' && method === 'POST') {
+      const b = await readBody(req);
+      const mobile = normMobile(b.mobile);
+      const code = String(b.otp || '').replace(/\D/g, '');
+      if (!mobile || code.length !== 6) return sendJson(res, 400, { error: 'Please enter the 6-digit code.' });
+      const rec = otpStore.get(mobile);
+      if (!rec || !rec.codeHash || Date.now() > rec.expiresAt) {
+        otpStore.delete(mobile);
+        return sendJson(res, 400, { error: 'OTP expired or not requested. Please request a new code.', code: 'OTP_EXPIRED' });
+      }
+      rec.attempts = (rec.attempts || 0) + 1;
+      if (rec.attempts > OTP_MAX_ATTEMPTS) {
+        otpStore.delete(mobile);
+        return sendJson(res, 429, { error: 'Too many wrong attempts. Please request a new code.' });
+      }
+      const hash = crypto.createHash('sha256').update(code).digest('hex');
+      const match = rec.codeHash.length === hash.length && crypto.timingSafeEqual(Buffer.from(rec.codeHash), Buffer.from(hash));
+      if (!match) return sendJson(res, 400, { error: 'Wrong code. Please try again.' });
+      otpStore.delete(mobile);
+      return sendJson(res, 200, { ok: true, mobile, verifiedAt: new Date().toISOString() });
     }
     if (p === '/api/order' && method === 'POST') {
       const b = await readBody(req);
