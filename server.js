@@ -492,6 +492,16 @@ const server = http.createServer(async (req, res) => {
       return sendText(res, 200, html, 'text/html; charset=utf-8');
     }
     if (p === '/favicon.ico') { res.writeHead(204, securityHeaders()); return res.end(); }
+    // ---- Digital Asset Links (TWA verification) ----
+    // Chrome fetches this to verify the Android app (com.lavish.app) is
+    // allowed to open this site without the URL bar. Served by an explicit
+    // route (not a static file) so the path is exact and the content type
+    // is application/json. The fingerprint is the SHA-256 of the signing
+    // key that signed the published APK — a public value by design.
+    if (p === '/.well-known/assetlinks.json' && method === 'GET') {
+      const ASSETLINKS = '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"com.lavish.app","sha256_cert_fingerprints":["EB:FA:16:EC:84:82:1F:09:26:AE:C3:6A:1B:DD:F4:7A:8A:7A:AE:F1:C2:A2:2D:D8:32:C1:13:62:FA:6C:06:01"]}}]';
+      return sendText(res, 200, ASSETLINKS, 'application/json; charset=utf-8');
+    }
 
     // ---- PWA + login static assets (whitelisted paths only, no traversal) ----
     const STATIC_FILES = {
